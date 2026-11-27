@@ -3,6 +3,7 @@ import { createActivityLog } from '../helpers/activityLogs.js';
 import { getRequestInfo } from '../helpers/requestInfo.js';
 import { generateCaseNumber } from './utils/caseNumberGenerator.js'
 import { LEAD_CAMPAIGN_SELECT, LEAD_CAMPAIGN_TEXT_FIELDS, normalizeCampaignType, mergeRebuttals, parseRebuttals } from '../helpers/leadCampaigns.js';
+import { LEAD_LATEST_NOTE_SELECT } from '../helpers/leadNotes.js';
 
 
 // ----------------------------------- CONTROLLERS SPECIFIC TO THE SUPER ADMIN ---------START----------------------------------- //
@@ -660,6 +661,7 @@ export const getAllLeads = async (req, res, next) => {
                 L.created_at,
                 L.english_proficiency_level,
                 L.income_band_per_month,
+                ${LEAD_LATEST_NOTE_SELECT},
                 ${LEAD_CAMPAIGN_SELECT},
                 L.is_connected,
                 L.updated_at
@@ -4656,6 +4658,7 @@ export const getAgentLeads = async (req, res, next) => {
                 L.remark,
                 L.english_proficiency_level,
                 L.income_band_per_month,
+                ${LEAD_LATEST_NOTE_SELECT},
                 ${LEAD_CAMPAIGN_SELECT},
                 L.is_connected,
                 L.created_at,

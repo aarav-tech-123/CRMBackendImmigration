@@ -1,5 +1,6 @@
 import { sql, poolPromise } from "../config/db.js";
 import { LEAD_CAMPAIGN_SELECT, normalizeCampaignType, normalizeRebuttalKey, parseRebuttals } from "../helpers/leadCampaigns.js";
+import { LEAD_LATEST_NOTE_SELECT } from "../helpers/leadNotes.js";
 
 /**
  * Query-string values may be repeated or comma separated:
@@ -227,6 +228,7 @@ export const filterLeads = async (req, res) => {
                     L.mobile_number, L.alt_phone_number, L.email_address, L.alt_email, L.source,
                     L.lead_status, LS.status_name, L.center_code, L.assigned_to, L.is_converted,
                     L.remark, L.english_proficiency_level, L.income_band_per_month, L.is_connected,
+                    ${LEAD_LATEST_NOTE_SELECT},
                     ${LEAD_CAMPAIGN_SELECT},
                     L.rebuttals,
                     L.created_at, L.updated_at
