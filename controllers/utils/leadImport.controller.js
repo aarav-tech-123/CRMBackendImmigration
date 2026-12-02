@@ -1,6 +1,9 @@
 import XLSX from "xlsx";
 import { sql, poolPromise } from "../../config/db.js";
 import { createActivityLog } from "../../helpers/activityLogs.js";
+import { loadCampaignById, validateAnswers, checkAnswer } from "../../helpers/campaignFields.js";
+import { parsePositiveInt } from "../../helpers/parsers.js";
+import { STANDARD_FIELDS } from "../../helpers/standardFields.js";
 import { getRequestInfo } from "../../helpers/requestInfo.js";
 import {
     LEAD_CAMPAIGN_TEXT_FIELDS,
@@ -288,12 +291,6 @@ export const importLeadsFromExcel = async (req, res, next) => {
 
         const { columnMap, rebuttalColumns } = buildColumnMap(headerRow);
 
-        if (Object.keys(columnMap).length === 0) {
-            return res.status(400).json({
-                success: false,
-                message: "None of the columns in the sheet could be recognized. Check the header row."
-            });
-        }
 
         const pool = await poolPromise;
         const { ipAddress, userAgent } = getRequestInfo(req);
@@ -359,14 +356,54 @@ export const importLeadsFromExcel = async (req, res, next) => {
          * Middle East and Healthcare leads and carries no campaign column.
          */
         const opt = (k) => toTrimmedStringOrNull(req.query?.[k] ?? req.body?.[k]);
-        const sheetCampaignType =
+        // ?campaign_id= is a campaign chosen on the import screen: it fixes the
+        // campaign and country, and its fields are filled from matching columns.
+        const campaignId = parsePositiveInt(opt("campaign_id"));
+        const setup = campaignId ? await loadCampaignById(pool, campaignId) : null;
+        if (campaignId && !setup) {
+            return res.status(400).json({ success: false, message: "The selected campaign was not found" });
+        }
+        if (setup && !setup.is_active) {
+            return res.status(400).json({ success: false, message: "The selected campaign is no longer active" });
+        }
+        const normalizedHeaders = headerRow.map(normalizeHeader);
+
+        // A header using the campaign's new name for a standard field is that field.
+        for (const { key, importField } of STANDARD_FIELDS) {
+            const label = setup?.standard_labels[key];
+            const index = label && importField ? normalizedHeaders.indexOf(normalizeHeader(label)) : -1;
+            if (index === -1) continue;
+            for (const [i, field] of Object.entries(columnMap)) {
+                if (field === importField) delete columnMap[i];
+            }
+            columnMap[index] = importField;
+            delete rebuttalColumns[index];
+        }
+
+        if (Object.keys(columnMap).length === 0) {
+            return res.status(400).json({
+                success: false,
+                message: "None of the columns in the sheet could be recognized. Check the header row."
+            });
+        }
+
+        // field -> column whose header is the field's name (current or original)
+        const fieldColumns = (setup?.fields ?? [])
+            .map((field) => ({
+                field,
+                index: normalizedHeaders.findIndex(
+                    (h) => h === normalizeHeader(field.label) || h === field.field_key
+                )
+            }));
+
+        const sheetCampaignType = setup?.code ||
             normalizeCampaignType(opt("campaign_type")) ||
             detectCampaignType(new Set(Object.values(columnMap)));
-        const sheetCampaignCountry =
+        const sheetCampaignCountry = setup?.country_name ??
             opt("campaign_country") ??
             DEFAULT_CAMPAIGN_COUNTRY[sheetCampaignType] ??
             null;
-        const sheetCampaignName = opt("campaign_name");
+        const sheetCampaignName = opt("campaign_name") ?? setup?.name ?? null;
         // true => rows matching an existing lead fill that lead's EMPTY campaign
         // columns instead of being skipped (used to tag the data already in prod).
         const updateExisting = ["true", "1", "yes"].includes(
@@ -445,6 +482,19 @@ export const importLeadsFromExcel = async (req, res, next) => {
                 const answer = toTrimmedStringOrNull(rawRow[Number(index)]);
                 if (answer !== null) rebuttalAnswers[key] = answer;
             });
+            // Chosen campaign's fields. A missing or odd value never blocks the
+            // row - the lead is imported and the problem is reported.
+            const fieldWarnings = [];
+            fieldColumns.forEach(({ field, index }) => {
+                if (index === -1) return;
+                const raw = toTrimmedStringOrNull(rawRow[index]);
+                const headerKey = rebuttalColumns[index];
+                if (headerKey && headerKey !== field.field_key) delete rebuttalAnswers[headerKey];
+                if (raw === null) return;
+                rebuttalAnswers[field.field_key] = checkAnswer(field, raw).value ?? raw;
+            });
+            if (setup) fieldWarnings.push(...validateAnswers(setup.fields, rebuttalAnswers));
+
             const campaignValues = {};
             Object.keys(LEAD_CAMPAIGN_TEXT_FIELDS).forEach((col) => {
                 campaignValues[col] = toTrimmedStringOrNull(fields[col]);
@@ -599,7 +649,7 @@ export const importLeadsFromExcel = async (req, res, next) => {
                 }
             }
 
-            const rowWarnings = [];
+            const rowWarnings = [...fieldWarnings];
 
             // "Disposition" column holds the status_name text - resolved
             // against LeadStatuses and only the matching id goes into

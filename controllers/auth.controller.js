@@ -10,7 +10,10 @@ dotenv.config();
 export const getUser = async (req, res) => {
   try {
     const pool = await poolPromise;
-    const result = await pool.request().query("SELECT * FROM Users ORDER BY id DESC");
+    // Never select * here: the row also holds the password hash, reset OTP and tokens.
+    const result = await pool.request().query(
+      "SELECT id, name, email, role, center_code, created_at FROM Users ORDER BY id DESC"
+    );
     res.json(result.recordset);
   } catch (err) {
     console.error("Get Users Error:", err);

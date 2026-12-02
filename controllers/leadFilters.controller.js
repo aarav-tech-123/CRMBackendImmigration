@@ -1,5 +1,6 @@
 import { sql, poolPromise } from "../config/db.js";
 import { LEAD_CAMPAIGN_SELECT, normalizeCampaignType, normalizeRebuttalKey, parseRebuttals } from "../helpers/leadCampaigns.js";
+import { loadCampaignByCode } from "../helpers/campaignFields.js";
 import { LEAD_LATEST_NOTE_SELECT } from "../helpers/leadNotes.js";
 
 /**
@@ -350,15 +351,30 @@ export const bulkTagLeadCampaign = async (req, res) => {
         }
 
         const campaignType = normalizeCampaignType(req.body.campaign_type);
-        const campaignCountry = req.body.campaign_country ? String(req.body.campaign_country).trim() : null;
+        let campaignCountry = req.body.campaign_country ? String(req.body.campaign_country).trim() : null;
         if (!campaignType && !campaignCountry) {
             return res.status(400).json({ success: false, message: "Provide campaign_type and/or campaign_country" });
+        }
+
+        // A defined campaign decides the country; inactive campaigns can't be used.
+        const pool = await poolPromise;
+        const campaign = await loadCampaignByCode(pool, campaignType);
+        if (campaign) {
+            if (!campaign.is_active) {
+                return res.status(400).json({ success: false, message: "This campaign is no longer active" });
+            }
+            if (campaignCountry && campaignCountry.toLowerCase() !== campaign.country_name.toLowerCase()) {
+                return res.status(400).json({
+                    success: false,
+                    message: `${campaign.name} belongs to ${campaign.country_name}, not ${campaignCountry}`
+                });
+            }
+            campaignCountry = campaign.country_name;
         }
 
         const overwrite = ["true", "1", true, 1].includes(req.body.overwrite);
         const setExpr = (col) => (overwrite ? `COALESCE(@${col}, ${col})` : `ISNULL(${col}, @${col})`);
 
-        const pool = await poolPromise;
         const request = pool.request()
             .input("campaign_type", sql.NVarChar(50), campaignType)
             .input("campaign_country", sql.NVarChar(100), campaignCountry);

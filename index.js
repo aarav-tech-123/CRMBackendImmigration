@@ -36,6 +36,7 @@ import followUpRoutes from "./routes/followUp.routes.js"
 import notificationRoutes from "./routes/notification.routes.js"
 import reminderRoutes from "./routes/reminder.routes.js"
 import deviceTokenRoutes from "./routes/deviceToken.routes.js"
+import campaignSetupRoutes from "./routes/campaignSetup.routes.js"
 import { startReminderScheduler } from "./services/reminders/reminder.scheduler.js"
 import documentTypeRoutes from "./routes/utils/documentType.routes.js"
 import documentStatusRoutes from "./routes/utils/documentStatus.routes.js"
@@ -114,6 +115,7 @@ app.use(`${api}/followups`, followUpRoutes)
 app.use(`${api}/notifications`, notificationRoutes)
 app.use(`${api}/reminders`, reminderRoutes)
 app.use(`${api}/device-tokens`, deviceTokenRoutes)
+app.use(`${api}/campaign-setup`, campaignSetupRoutes)
 app.use(`${api}/payments`, paymentsRoutes)
 app.use(`${api}/emails`, emailRoutes)
 app.use(`${api}/meta`, metaLeadsRoutes)

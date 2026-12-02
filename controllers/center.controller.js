@@ -6,7 +6,7 @@ export const getAllCentres = async (req, res) => {
   try {
     const pool = await poolPromise;
     const result = await pool.request()
-      .query("SELECT * FROM [ImmigrationCRM].[dbo].[Centres] ORDER BY created_at DESC");
+      .query("SELECT * FROM [dbo].[Centres] ORDER BY created_at DESC");
     res.json(result.recordset);
   } catch (err) {
     console.error("Get All Centres Error:", err);
@@ -23,7 +23,7 @@ export const getCentreById = async (req, res) => {
     const pool = await poolPromise;
     const result = await pool.request()
       .input("id", id)
-      .query("SELECT * FROM [ImmigrationCRM].[dbo].[Centres] WHERE id = @id");
+      .query("SELECT * FROM [dbo].[Centres] WHERE id = @id");
 
     if (result.recordset.length === 0) {
       return res.status(404).json({ message: "Centre not found" });
@@ -45,7 +45,7 @@ export const getCentreByCode = async (req, res) => {
     const pool = await poolPromise;
     const result = await pool.request()
       .input("code", code)
-      .query("SELECT * FROM [ImmigrationCRM].[dbo].[Centres] WHERE centre_code = @code");
+      .query("SELECT * FROM [dbo].[Centres] WHERE centre_code = @code");
 
     if (result.recordset.length === 0) {
       return res.status(404).json({ message: "Centre not found" });
@@ -141,7 +141,7 @@ export const updateCentre = async (req, res) => {
     // Check if centre exists
     const existing = await pool.request()
       .input("id", id)
-      .query("SELECT * FROM [ImmigrationCRM].[dbo].[Centres] WHERE id = @id");
+      .query("SELECT * FROM [dbo].[Centres] WHERE id = @id");
 
     if (existing.recordset.length === 0) {
       return res.status(404).json({ message: "Centre not found" });
@@ -151,7 +151,7 @@ export const updateCentre = async (req, res) => {
     if (updates.centre_code && updates.centre_code !== existing.recordset[0].centre_code) {
       const codeExists = await pool.request()
         .input("code", updates.centre_code)
-        .query("SELECT id FROM [ImmigrationCRM].[dbo].[Centres] WHERE centre_code = @code AND id != @id")
+        .query("SELECT id FROM [dbo].[Centres] WHERE centre_code = @code AND id != @id")
         .input("id", id);
       
       if (codeExists.recordset.length > 0) {

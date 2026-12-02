@@ -9,7 +9,7 @@ const router = express.Router();
 
 
 // All routes require SuperAdmin authorization
-router.post("/create", verifyToken, authorize(["SuperAdmin"]), createLead);
+router.post("/create", verifyToken, authorize(["SuperAdmin", "Manager", "Agent"]), createLead);
 router.get("/", verifyToken, authorize(["SuperAdmin"]), getAllLeads);
 router.put("/assign/:id", verifyToken, authorize(["SuperAdmin"]), assignLead)
 router.delete("/:id", verifyToken, authorize(["SuperAdmin"]), deleteLead);

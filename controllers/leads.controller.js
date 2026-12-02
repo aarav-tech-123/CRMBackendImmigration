@@ -4,6 +4,7 @@ import { getRequestInfo } from '../helpers/requestInfo.js';
 import { generateCaseNumber } from './utils/caseNumberGenerator.js'
 import { LEAD_CAMPAIGN_SELECT, LEAD_CAMPAIGN_TEXT_FIELDS, normalizeCampaignType, mergeRebuttals, parseRebuttals } from '../helpers/leadCampaigns.js';
 import { LEAD_LATEST_NOTE_SELECT } from '../helpers/leadNotes.js';
+import { loadCampaignByCode, validateAnswers, answersByKey } from '../helpers/campaignFields.js';
 
 
 // ----------------------------------- CONTROLLERS SPECIFIC TO THE SUPER ADMIN ---------START----------------------------------- //
@@ -41,6 +42,38 @@ export const createLead = async (req, res, next) => {
                 success: false,
                 message: 'Mobile number is required'
             });
+        }
+
+        // ============================================================
+        // CAMPAIGN FIELDS: required ones must be filled, with valid values
+        // ============================================================
+
+        const campaign = await loadCampaignByCode(pool, normalizeCampaignType(data.campaign_type));
+        if (campaign && !campaign.is_active) {
+            return res.status(400).json({ success: false, message: 'This campaign is no longer active' });
+        }
+        if (campaign) {
+            const problems = validateAnswers(
+                campaign.fields,
+                answersByKey(parseRebuttals(mergeRebuttals(null, data.rebuttals)))
+            );
+            if (problems.length) {
+                return res.status(400).json({ success: false, message: problems.join('; ') });
+            }
+            data.campaign_country = data.campaign_country || campaign.country_name;
+        }
+
+        // ============================================================
+        // AGENT-CREATED LEADS
+        // An agent's list needs assigned_to AND center to match, so a lead
+        // they don't give to someone else is theirs, in their center.
+        // ============================================================
+
+        if (req.user?.role === 'Agent') {
+            data.assigned_to = data.assigned_to || req.user.id;
+            data.center_code = Number(data.assigned_to) === req.user.id
+                ? req.user.center_code
+                : null; // filled from the assignee's center below
         }
 
         // ============================================================
@@ -173,6 +206,21 @@ export const createLead = async (req, res, next) => {
                     message: `Lead status with ID ${leadStatus} does not exist`
                 });
             }
+        }
+
+        // ============================================================
+        // DEFAULT LEAD STATUS
+        // Leads.lead_status is NOT NULL. No status chosen -> "NA", or the
+        // first status by sort_order if there is no "NA" (same as import).
+        // ============================================================
+
+        if (leadStatus === null) {
+            const fallback = await new sql.Request(transaction).query(`
+                SELECT TOP 1 id
+                FROM dbo.LeadStatuses
+                ORDER BY CASE WHEN status_name = 'NA' THEN 0 ELSE 1 END, sort_order, id
+            `);
+            leadStatus = fallback.recordset[0]?.id ?? null;
         }
 
         // ============================================================
@@ -1718,6 +1766,20 @@ export const updateLead = async (req, res, next) => {
         }
 
         const currentLead = currentResult.recordset[0];
+
+        // Campaign fields are checked whenever the answers or the campaign change.
+        if (data.rebuttals !== undefined || data.campaign_type !== undefined) {
+            const code = data.campaign_type !== undefined ? data.campaign_type : currentLead.campaign_type;
+            const campaign = await loadCampaignByCode(pool, normalizeCampaignType(code));
+            if (campaign) {
+                const merged = mergeRebuttals(currentLead.rebuttals, data.rebuttals ?? {});
+                const problems = validateAnswers(campaign.fields, answersByKey(parseRebuttals(merged)));
+                if (problems.length) {
+                    await transaction.rollback();
+                    return res.status(400).json({ success: false, message: problems.join('; ') });
+                }
+            }
+        }
 
         const request = new sql.Request(transaction);
 
