@@ -30,7 +30,8 @@ export const LEAD_CAMPAIGN_TEXT_FIELDS = {
 /** Columns appended to every lead SELECT (alias L). */
 export const LEAD_CAMPAIGN_SELECT = [
     "lead_date", "campaign_type", "campaign_country", "meta_lead_id",
-    "meta_campaign_name", "meta_form_name", "meta_platform", "meta_is_organic"
+    "meta_campaign_name", "meta_form_name", "meta_platform", "meta_is_organic",
+    "meta_form_id", "meta_created_time"
 ].map((c) => `L.${c}`).join(",\n                ");
 
 /** Which sheet layout is this? Decided from the recognised header fields. */
