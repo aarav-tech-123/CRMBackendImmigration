@@ -1719,6 +1719,12 @@ export const updateLead = async (req, res, next) => {
 
         const currentLead = currentResult.recordset[0];
 
+        // Once a lead is connected it stays connected.
+        if (currentLead.is_connected && data.is_connected !== undefined && !isTrue(data.is_connected)) {
+            await transaction.rollback();
+            return res.status(400).json({ success: false, message: CONNECTED_LOCKED });
+        }
+
         const request = new sql.Request(transaction);
 
         request.input(
@@ -2289,6 +2295,9 @@ export const updateLeadStatus = async (req, res, next) => {
 };
 
 
+const CONNECTED_LOCKED = 'A connected lead cannot be changed back to not connected';
+const isTrue = (v) => v === true || v === 1 || ['true', '1'].includes(String(v).toLowerCase());
+
 export const updateLeadIsConnected = async (req, res, next) => {
     const pool = await poolPromise;
     const transaction = new sql.Transaction(pool);
@@ -2327,6 +2336,15 @@ export const updateLeadIsConnected = async (req, res, next) => {
         );
 
         await transaction.begin();
+
+        // Once a lead is connected it stays connected.
+        const current = await new sql.Request(transaction).input('lead_id', sql.Int, leadId).query(
+            'SELECT is_connected FROM Leads WITH (UPDLOCK, ROWLOCK) WHERE lead_id = @lead_id'
+        );
+        if (current.recordset[0]?.is_connected && !isConnected) {
+            await transaction.rollback();
+            return res.status(400).json({ success: false, message: CONNECTED_LOCKED });
+        }
 
         const updateResult = await updateRequest.query(`    
         UPDATE Leads
