@@ -15,7 +15,8 @@ export const createLeadEducation = async (req, res, next) => {
             country,
             start_year,
             completion_year,
-            study_in_canada
+            study_in_canada,
+            eca_approved
         } = req.body;
 
         const userId = req.user?.user_id || req.user?.id || null;
@@ -93,6 +94,11 @@ export const createLeadEducation = async (req, res, next) => {
                     sql.Bit,
                     study_in_canada ? 1 : 0
                 )
+                .input(
+                    "eca_approved",
+                    sql.Bit,
+                    eca_approved === null || eca_approved === undefined ? null : (eca_approved ? 1 : 0)
+                )
                 .query(`
                     INSERT INTO LeadEducation (
                         lead_id,
@@ -104,6 +110,7 @@ export const createLeadEducation = async (req, res, next) => {
                         start_year,
                         completion_year,
                         study_in_canada,
+                        eca_approved,
                         created_at,
                         updated_at
                     )
@@ -118,6 +125,7 @@ export const createLeadEducation = async (req, res, next) => {
                         @start_year,
                         @completion_year,
                         @study_in_canada,
+                        @eca_approved,
                         GETDATE(),
                         GETDATE()
                     )
@@ -181,6 +189,7 @@ export const getAllLeadEducation = async (req, res, next) => {
                 start_year,
                 completion_year,
                 study_in_canada,
+                eca_approved,
                 created_at,
                 updated_at
             FROM LeadEducation
@@ -230,6 +239,7 @@ export const getLeadEducationById = async (req, res, next) => {
                     start_year,
                     completion_year,
                     study_in_canada,
+                    eca_approved,
                     created_at,
                     updated_at
                 FROM LeadEducation
@@ -285,6 +295,7 @@ export const getLeadEducationByLeadId = async (req, res, next) => {
                     start_year,
                     completion_year,
                     study_in_canada,
+                    eca_approved,
                     created_at,
                     updated_at
                 FROM LeadEducation
@@ -329,7 +340,8 @@ export const updateLeadEducation = async (req, res, next) => {
             country,
             start_year,
             completion_year,
-            study_in_canada
+            study_in_canada,
+            eca_approved
         } = req.body;
 
         const userId = req.user?.user_id || req.user?.id || null;
@@ -429,6 +441,13 @@ export const updateLeadEducation = async (req, res, next) => {
                     sql.Bit,
                     finalStudyInCanada ? 1 : 0
                 )
+                .input(
+                    "eca_approved",
+                    sql.Bit,
+                    eca_approved === undefined
+                        ? oldEducation.eca_approved
+                        : (eca_approved === null ? null : (eca_approved ? 1 : 0))
+                )
                 .query(`
                     UPDATE LeadEducation
                     SET
@@ -441,6 +460,7 @@ export const updateLeadEducation = async (req, res, next) => {
                         start_year = @start_year,
                         completion_year = @completion_year,
                         study_in_canada = @study_in_canada,
+                        eca_approved = @eca_approved,
                         updated_at = GETDATE()
                     OUTPUT INSERTED.*
                     WHERE education_id = @education_id

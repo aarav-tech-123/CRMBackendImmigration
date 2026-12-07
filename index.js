@@ -21,6 +21,7 @@ import leadAddressRoutes from "./routes/leadAddress.routes.js"
 import leadCanadianRelationRoutes from "./routes/leadCanadianRelation.routes.js"
 import leadEducationRoutes from "./routes/leadEducation.routes.js"
 import leadPersonalInformationRoutes from "./routes/leadPersonalInformation.routes.js"
+import { englishRouter as leadEnglishProficiencyRoutes, frenchRouter as leadFrenchProficiencyRoutes } from "./routes/leadLanguageProficiency.routes.js"
 import leadWorkExperienceRoutes from "./routes/leadWorkExperience.routes.js"
 import leadImportRoutes from "./routes/utils/leadImport.routes.js"
 import immigrationProgram from "./routes/utils/immigrationProgram.routes.js"
@@ -89,6 +90,8 @@ app.use(`${api}/lead-address`, leadAddressRoutes)
 app.use(`${api}/lead-canadian-relation`, leadCanadianRelationRoutes)
 app.use(`${api}/lead-education`, leadEducationRoutes)
 app.use(`${api}/lead-personal-information`, leadPersonalInformationRoutes)
+app.use(`${api}/lead-english-proficiency`, leadEnglishProficiencyRoutes)
+app.use(`${api}/lead-french-proficiency`, leadFrenchProficiencyRoutes)
 app.use(`${api}/lead-work-experience`, leadWorkExperienceRoutes)
 app.use(`${api}/leads/import`, leadImportRoutes)
 app.use(`${api}/immigration/pipeline`, immigrationPipelineRoutes)
