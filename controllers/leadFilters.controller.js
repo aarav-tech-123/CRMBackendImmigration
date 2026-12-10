@@ -1,5 +1,6 @@
 import { sql, poolPromise } from "../config/db.js";
 import { LEAD_CAMPAIGN_SELECT, normalizeCampaignType, normalizeRebuttalKey, parseRebuttals } from "../helpers/leadCampaigns.js";
+import { leadIdSearchSql } from "../helpers/leadId.js";
 import { loadCampaignByCode } from "../helpers/campaignFields.js";
 import { LEAD_LATEST_NOTE_SELECT } from "../helpers/leadNotes.js";
 
@@ -169,7 +170,7 @@ const buildLeadFilter = (query, user) => {
     if (search) {
         const p = bind(sql.NVarChar(250), `%${search}%`);
         where.push(`(L.full_name LIKE ${p} OR L.email_address LIKE ${p} OR L.mobile_number LIKE ${p}
-                     OR L.alt_phone_number LIKE ${p} OR L.lead_number LIKE ${p})`);
+                     OR L.alt_phone_number LIKE ${p} OR L.lead_number LIKE ${p}${leadIdSearchSql(search, "L.")})`);
     }
 
     return { where: where.join("\n                AND "), params };

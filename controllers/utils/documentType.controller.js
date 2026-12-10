@@ -3,15 +3,27 @@ import { createActivityLog } from "../../helpers/activityLogs.js";
 import { getRequestInfo } from "../../helpers/requestInfo.js";
 import { parsePositiveInt } from "../../helpers/parsers.js";
 
+// Where a document type is offered (see database/document_categories_schema.sql).
+export const DOCUMENT_CATEGORIES = ["Lead", "Case", "Payment Invoice"];
+
 export const getAllDocumentTypes = async (req, res) => {
   try {
     const pool = await poolPromise;
     const includeInactive = req.query.includeInactive === "1";
+    const category = typeof req.query.category === "string" ? req.query.category.trim() : "";
 
-    const result = await pool.request().query(`
-      SELECT document_type_id, document_code, document_name, description, is_active, created_at
+    const request = pool.request();
+    const where = [];
+    if (!includeInactive) where.push("is_active = 1");
+    if (category) {
+      request.input("category", sql.NVarChar(30), category);
+      where.push("category = @category");
+    }
+
+    const result = await request.query(`
+      SELECT document_type_id, document_code, document_name, description, is_active, created_at, category
       FROM DocumentTypes
-      ${includeInactive ? "" : "WHERE is_active = 1"}
+      ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
       ORDER BY document_name
     `);
 
@@ -34,7 +46,7 @@ export const getDocumentTypeById = async (req, res) => {
     const result = await pool.request()
       .input("document_type_id", sql.Int, documentTypeId)
       .query(`
-        SELECT document_type_id, document_code, document_name, description, is_active, created_at
+        SELECT document_type_id, document_code, document_name, description, is_active, created_at, category
         FROM DocumentTypes
         WHERE document_type_id = @document_type_id
       `);
@@ -53,7 +65,7 @@ export const getDocumentTypeById = async (req, res) => {
 // POST / — { document_code, document_name, description? }
 // ---------------------------------------------------------------------------
 export const createDocumentType = async (req, res) => {
-  const { document_code, document_name, description } = req.body || {};
+  const { document_code, document_name, description, category } = req.body || {};
   const createdBy = req.user?.id;
 
   if (!document_code || !String(document_code).trim()) {
@@ -61,6 +73,10 @@ export const createDocumentType = async (req, res) => {
   }
   if (!document_name || !String(document_name).trim()) {
     return res.status(400).json({ success: false, message: "document_name is required." });
+  }
+
+  if (category !== undefined && !DOCUMENT_CATEGORIES.includes(category)) {
+    return res.status(400).json({ success: false, message: `category must be one of: ${DOCUMENT_CATEGORIES.join(", ")}.` });
   }
 
   let transaction = null;
@@ -78,10 +94,11 @@ export const createDocumentType = async (req, res) => {
       .input("document_code", sql.VarChar(50), document_code.trim())
       .input("document_name", sql.NVarChar(255), document_name.trim())
       .input("description", sql.NVarChar(sql.MAX), description || null)
+      .input("category", sql.NVarChar(30), category || "Case")
       .query(`
-        INSERT INTO DocumentTypes (document_code, document_name, description, is_active, created_at)
+        INSERT INTO DocumentTypes (document_code, document_name, description, is_active, created_at, category)
         OUTPUT INSERTED.*
-        VALUES (@document_code, @document_name, @description, 1, GETDATE())
+        VALUES (@document_code, @document_name, @description, 1, GETDATE(), @category)
       `);
     const createdType = insertResult.recordset[0];
 
@@ -126,7 +143,7 @@ export const updateDocumentType = async (req, res) => {
     return res.status(400).json({ success: false, message: "A valid documentTypeId is required." });
   }
 
-  const { document_code, document_name, description, is_active } = req.body || {};
+  const { document_code, document_name, description, is_active, category } = req.body || {};
   const changedBy = req.user?.id;
 
   if (document_code !== undefined && !String(document_code).trim()) {
@@ -134,6 +151,9 @@ export const updateDocumentType = async (req, res) => {
   }
   if (document_name !== undefined && !String(document_name).trim()) {
     return res.status(400).json({ success: false, message: "document_name cannot be empty." });
+  }
+  if (category !== undefined && !DOCUMENT_CATEGORIES.includes(category)) {
+    return res.status(400).json({ success: false, message: `category must be one of: ${DOCUMENT_CATEGORIES.join(", ")}.` });
   }
 
   let transaction = null;
@@ -162,10 +182,11 @@ export const updateDocumentType = async (req, res) => {
       .input("document_name", sql.NVarChar(255), document_name !== undefined ? document_name.trim() : existingType.document_name)
       .input("description", sql.NVarChar(sql.MAX), description !== undefined ? description : existingType.description)
       .input("is_active", sql.Bit, is_active !== undefined ? (is_active ? 1 : 0) : existingType.is_active)
+      .input("category", sql.NVarChar(30), category !== undefined ? category : existingType.category)
       .query(`
         UPDATE DocumentTypes
         SET document_code = @document_code, document_name = @document_name,
-            description = @description, is_active = @is_active
+            description = @description, is_active = @is_active, category = @category
         OUTPUT INSERTED.*
         WHERE document_type_id = @document_type_id
       `);

@@ -43,6 +43,7 @@ import documentTypeRoutes from "./routes/utils/documentType.routes.js"
 import documentStatusRoutes from "./routes/utils/documentStatus.routes.js"
 import caseDocumentRequirementRoutes from "./routes/caseDocumentRequirement.routes.js"
 import caseDocumentRoutes from "./routes/caseDocument.routes.js"
+import leadDocumentRoutes from "./routes/leadDocument.routes.js"
 import immigrationPipelineRoutes from "./routes/immigrationPipeline.routes.js"
 import immigrationStatsRoutes from "./routes/dashboardStats.routes.js"
 import paymentsRoutes from "./routes/payments.routes.js"
@@ -113,6 +114,7 @@ app.use(`${api}/immigration/workflow`, caseWorkflowRoutes)
 app.use(`${api}/immigration-cases/task`, caseTaskRoutes)
 app.use(`${api}/immigration-cases/document-requirements`, caseDocumentRequirementRoutes)
 app.use(`${api}/immigration-cases/documents`, caseDocumentRoutes)
+app.use(`${api}/lead-documents`, leadDocumentRoutes)
 app.use(`${api}/notes`, notesRoutes)
 app.use(`${api}/followups`, followUpRoutes)
 app.use(`${api}/notifications`, notificationRoutes)

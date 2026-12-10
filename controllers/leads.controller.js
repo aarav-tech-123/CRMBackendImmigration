@@ -4,6 +4,7 @@ import { getRequestInfo } from '../helpers/requestInfo.js';
 import { generateCaseNumber } from './utils/caseNumberGenerator.js'
 import { LEAD_CAMPAIGN_SELECT, LEAD_CAMPAIGN_TEXT_FIELDS, normalizeCampaignType, mergeRebuttals, parseRebuttals } from '../helpers/leadCampaigns.js';
 import { LEAD_LATEST_NOTE_SELECT } from '../helpers/leadNotes.js';
+import { leadIdSearchSql } from '../helpers/leadId.js';
 import { loadCampaignByCode, validateAnswers, answersByKey } from '../helpers/campaignFields.js';
 
 
@@ -580,7 +581,7 @@ export const getAllLeads = async (req, res, next) => {
                     L.full_name LIKE @search
                     OR L.email_address LIKE @search
                     OR L.mobile_number LIKE @search
-                    OR L.lead_number LIKE @search
+                    OR L.lead_number LIKE @search${leadIdSearchSql(search, 'L.')}
                 )
             `;
         }
@@ -1368,7 +1369,7 @@ export const searchSuperAdminLeads = async (req, res, next) => {
             WHERE
                 L.is_converted = 0
                 AND (
-                    L.lead_number LIKE @search
+                    L.lead_number LIKE @search${leadIdSearchSql(search, 'L.')}
                     OR L.first_name LIKE @search
                     OR L.middle_name LIKE @search
                     OR L.last_name LIKE @search
@@ -1387,7 +1388,7 @@ export const searchSuperAdminLeads = async (req, res, next) => {
             WHERE
                 is_converted = 0
                 AND (
-                    lead_number LIKE @search
+                    lead_number LIKE @search${leadIdSearchSql(search)}
                     OR first_name LIKE @search
                     OR middle_name LIKE @search
                     OR last_name LIKE @search
@@ -4853,7 +4854,7 @@ export const searchAgentLeads = async (req, res, next) => {
                 AND L.center_code = @center_code
                 AND L.is_converted = 0
                 AND (
-                    L.lead_number LIKE @search
+                    L.lead_number LIKE @search${leadIdSearchSql(search, 'L.')}
                     OR L.first_name LIKE @search
                     OR L.middle_name LIKE @search
                     OR L.last_name LIKE @search
@@ -4874,7 +4875,7 @@ export const searchAgentLeads = async (req, res, next) => {
                 AND center_code = @center_code
                 AND is_converted = 0
                 AND (
-                    lead_number LIKE @search
+                    lead_number LIKE @search${leadIdSearchSql(search)}
                     OR first_name LIKE @search
                     OR middle_name LIKE @search
                     OR last_name LIKE @search
