@@ -196,6 +196,33 @@ const toDateOrNull = (value) => {
     return Number.isNaN(parsed.getTime()) ? null : parsed;
 };
 
+/** Text that is too long for its column is shortened, and the row gets a warning. */
+const fitText = (value, max, label, warnings) => {
+    if (value === null || value === undefined) return null;
+    if (value.length <= max) return value;
+    warnings.push(`${label} is longer than ${max} characters and was shortened`);
+    return value.slice(0, max);
+};
+
+/** Ids, phone numbers and emails can't be shortened safely: if too long they are left blank. */
+const fitCode = (value, max, label, warnings) => {
+    if (value === null || value === undefined) return null;
+    if (value.length <= max) return value;
+    warnings.push(`${label} is longer than ${max} characters and was left blank`);
+    return null;
+};
+
+/**
+ * The "Id" column is only a lead id when it is a Meta lead id: 15-17 digits,
+ * with or without the "l:" prefix. Other values in that column (ad ids, ad set
+ * ids such as "as:5259...", dates from a shifted column) are shared by many
+ * leads, so they must not be used to match duplicates or be stored as the lead id.
+ */
+const parseMetaLeadId = (value) => {
+    const id = toTrimmedStringOrNull(value)?.replace(/^l:/i, "").trim();
+    return id && /^\d{15,17}$/.test(id) ? id : null;
+};
+
 /**
  * Converts the header row + one data row into a { canonicalField: value }
  * object, using the column map built from header names.
@@ -432,9 +459,11 @@ export const importLeadsFromExcel = async (req, res, next) => {
             }
 
             const fields = mapRowToFields(columnMap, rawRow);
+            // Problems with single cells never fail a row: they are reported on it.
+            const fieldWarnings = [];
 
-            const firstName = toTrimmedStringOrNull(fields.first_name);
-            const lastName = toTrimmedStringOrNull(fields.last_name);
+            const firstName = fitText(toTrimmedStringOrNull(fields.first_name), 100, "First Name", fieldWarnings);
+            const lastName = fitText(toTrimmedStringOrNull(fields.last_name), 100, "Last Name", fieldWarnings);
 
             if (!firstName || !lastName) {
                 skipped.push({
@@ -450,14 +479,14 @@ export const importLeadsFromExcel = async (req, res, next) => {
 
             const rawPhoneNumber = toTrimmedStringOrNull(fields.phone_number);
             // Leads.mobile_number is NOT NULL - default to '' when missing.
-            const phoneNumber = rawPhoneNumber ?? "";
-            const email = toTrimmedStringOrNull(fields.email);
-            const englishProficiency = toTrimmedStringOrNull(
+            const phoneNumber = fitCode(rawPhoneNumber, 30, "Phone Number", fieldWarnings) ?? "";
+            const altPhoneNumber = fitCode(toTrimmedStringOrNull(fields.work_phone_number), 30, "Work Phone Number", fieldWarnings);
+            const email = fitCode(toTrimmedStringOrNull(fields.email), 150, "Email", fieldWarnings);
+            const englishProficiency = fitText(toTrimmedStringOrNull(
                 fields.english_proficiency_level
-            );
+            ), 50, "English Proficiency Level", fieldWarnings);
 
-            const metaLeadId =
-                toTrimmedStringOrNull(fields.meta_lead_id)?.replace(/^l:/i, "") ?? null;
+            const metaLeadId = parseMetaLeadId(fields.meta_lead_id);
             const normPhone = normalizePhone(rawPhoneNumber);
             const normEmail = email ? email.toLowerCase() : null;
 
@@ -484,7 +513,6 @@ export const importLeadsFromExcel = async (req, res, next) => {
             });
             // Chosen campaign's fields. A missing or odd value never blocks the
             // row - the lead is imported and the problem is reported.
-            const fieldWarnings = [];
             fieldColumns.forEach(({ field, index }) => {
                 if (index === -1) return;
                 const raw = toTrimmedStringOrNull(rawRow[index]);
@@ -503,12 +531,15 @@ export const importLeadsFromExcel = async (req, res, next) => {
             campaignValues.campaign_country = sheetCampaignCountry;
             campaignValues.meta_campaign_name =
                 campaignValues.meta_campaign_name ?? sheetCampaignName;
+            campaignValues.meta_campaign_name = fitText(campaignValues.meta_campaign_name, 255, "Campaign Name", fieldWarnings);
+            campaignValues.meta_form_name = fitText(campaignValues.meta_form_name, 255, "Form Name", fieldWarnings);
+            campaignValues.meta_platform = fitCode(campaignValues.meta_platform, 20, "Platform", fieldWarnings);
 
             const leadDate = toDateOrNull(fields.lead_date) || toDateOrNull(fields.created_time);
             const extraValues = {
                 lead_date: [sql.DateTime2, leadDate],
                 meta_lead_id: [sql.NVarChar(50), metaLeadId],
-                meta_form_id: [sql.NVarChar(50), toTrimmedStringOrNull(fields.meta_form_id)],
+                meta_form_id: [sql.NVarChar(50), fitCode(toTrimmedStringOrNull(fields.meta_form_id), 50, "Form Id", fieldWarnings)],
                 meta_is_organic: [sql.Bit, toBitOrNull(fields.meta_is_organic)],
                 meta_created_time: [sql.DateTime2, toDateOrNull(fields.created_time)]
             };
@@ -688,7 +719,7 @@ export const importLeadsFromExcel = async (req, res, next) => {
                 );
             }
 
-            const incomeBand = toTrimmedStringOrNull(fields.income_band);
+            const incomeBand = fitText(toTrimmedStringOrNull(fields.income_band), 100, "Income Band", rowWarnings);
             const remark = toTrimmedStringOrNull(fields.remarks);
 
             const createdAt =
@@ -736,7 +767,7 @@ export const importLeadsFromExcel = async (req, res, next) => {
                         incomeBand
                     )
                     .input("created_at", sql.DateTime, createdAt)
-                    .input("alt_phone_number", sql.NVarChar(30), toTrimmedStringOrNull(fields.work_phone_number))
+                    .input("alt_phone_number", sql.NVarChar(30), altPhoneNumber)
                     .query(`
                         INSERT INTO dbo.Leads (
                             first_name,
