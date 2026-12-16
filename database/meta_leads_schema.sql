@@ -89,13 +89,19 @@ GO
    3. Import procedure: parse -> validate -> de-duplicate -> insert
    --------------------------------------------------------------------- */
 -- Meta leads are always inserted unassigned (assigned_to = NULL); assign them from the CRM.
+-- New leads get the "NA" status (the lowest-sorted status if there is none), the campaign
+-- and country chosen by the webhook ($._crm_campaign_type / $._crm_campaign_country), and
+-- the time the person filled in the form as their lead date. A repeat submission by someone
+-- already in the CRM (same phone or email) adds a note to the existing lead.
 CREATE OR ALTER PROCEDURE dbo.usp_ImportMetaLeads
 AS
 BEGIN
     SET NOCOUNT ON; SET XACT_ABORT ON;
 
     DECLARE @started DATETIME2(0) = SYSDATETIME();
-    DECLARE @default_status INT = (SELECT TOP (1) id FROM dbo.LeadStatuses ORDER BY sort_order);
+    DECLARE @default_status INT = ISNULL(
+        (SELECT TOP (1) id FROM dbo.LeadStatuses WHERE status_name = 'NA'),
+        (SELECT TOP (1) id FROM dbo.LeadStatuses ORDER BY sort_order));
     IF @default_status IS NULL THROW 50001, 'LeadStatuses is empty - add a default status first.', 1;
 
     BEGIN TRAN;
@@ -145,6 +151,18 @@ BEGIN
     ) m
     WHERE s.import_status = 'Pending';
 
+    -- 3c-2. The same person submitting again: leave a note on the lead they match.
+    --       (Same Meta id = Meta re-sending one lead, so no note for that.)
+    INSERT dbo.Notes (lead_id, user_id, note_type, note, is_private, created_at, updated_at)
+    SELECT s.lead_id, NULL, 'general',
+           CONCAT('Submitted again via Meta form "', ISNULL(JSON_VALUE(s.raw_json, '$.form_name'), 'unknown'),
+                  '" (matched by ', CASE s.duplicate_reason WHEN 'Phone' THEN 'phone number' ELSE 'email' END,
+                  '). Meta lead ', s.meta_lead_id, '.'),
+           0, SYSDATETIME(), SYSDATETIME()
+    FROM dbo.Meta_Leads_Staging s
+    WHERE s.import_status = 'Duplicate' AND s.duplicate_reason IN ('Phone', 'Email')
+      AND s.lead_id IS NOT NULL AND s.processed_at >= @started;
+
     -- 3d. Duplicates inside this run (keep the earliest row)
     ;WITH d AS (
         SELECT import_status, duplicate_reason, processed_at,
@@ -164,6 +182,7 @@ BEGIN
     (   first_name, last_name, full_name, mobile_number, alt_phone_number,
         email_address, source, lead_status, is_converted,
         is_connected, created_at, updated_at,
+        lead_date, campaign_type, campaign_country,
         english_proficiency_level, income_band_per_month,
         meta_lead_id, meta_created_time, meta_ad_id, meta_ad_name, meta_adset_id, meta_adset_name,
         meta_campaign_id, meta_campaign_name, meta_form_id, meta_form_name, meta_platform,
@@ -176,9 +195,10 @@ BEGIN
         REPLACE(REPLACE(j.work_phone,'p:',''),' ',''),
         s.norm_email,
         'Meta Ads', @default_status, 0,
-        0, SYSDATETIME(), SYSDATETIME(),
+        0, ISNULL(f.created_utc, SYSDATETIME()), SYSDATETIME(),
+        f.created_utc, j.crm_campaign_type, j.crm_campaign_country,
         j.english_test, j.income_band,
-        s.meta_lead_id, TRY_CONVERT(DATETIME2(0), j.created_time),
+        s.meta_lead_id, f.created_utc,
         j.ad_id, j.ad_name, j.adset_id, j.adset_name, j.campaign_id, j.campaign_name,
         j.form_id, j.form_name, j.platform,
         CASE LOWER(j.is_organic) WHEN 'true' THEN 1 WHEN 'false' THEN 0 END, j.inbox_url,
@@ -188,7 +208,7 @@ BEGIN
                                 'campaign_id','campaign_name','form_id','form_name','is_organic',
                                 'platform','inbox_url','first_name','last_name','full_name',
                                 'phone_number','work_phone_number','email',
-                                'income_band_(per_month)')
+                                'income_band_(per_month)','_crm_campaign_type','_crm_campaign_country')
             AND NULLIF(o.[value], '') IS NOT NULL
           FOR JSON PATH)
     FROM dbo.Meta_Leads_Staging s
@@ -200,16 +220,20 @@ BEGIN
         form_id NVARCHAR(50) '$.form_id', form_name NVARCHAR(255) '$.form_name',
         platform NVARCHAR(20) '$.platform', is_organic NVARCHAR(10) '$.is_organic',
         inbox_url NVARCHAR(500) '$.inbox_url',
+        crm_campaign_type NVARCHAR(50) '$._crm_campaign_type',
+        crm_campaign_country NVARCHAR(100) '$._crm_campaign_country',
         first_name NVARCHAR(100) '$.first_name', last_name NVARCHAR(100) '$.last_name',
         full_name NVARCHAR(200) '$.full_name',
         phone NVARCHAR(50) '$.phone_number', work_phone NVARCHAR(50) '$.work_phone_number',
         income_band NVARCHAR(100) '$."income_band_(per_month)"',
         english_test NVARCHAR(200) '$."have_you_taken_an_approved_english_or_french_language_test?"'
     ) j
+    -- the webhook already converts created_time to UTC ("2026-10-21T10:00:00")
+    CROSS APPLY (SELECT TRY_CONVERT(DATETIME2(0), j.created_time) AS created_utc) f
     WHERE s.import_status = 'Ready';
 
     -- 3f. lead_number uses the same format as the rest of the CRM: L<id>-DDMMYY
-    UPDATE l SET lead_number = CONCAT('L', l.lead_id, '-', FORMAT(SYSDATETIME(), 'ddMMyy'))
+    UPDATE l SET lead_number = CONCAT('L', l.lead_id, '-', REPLACE(CONVERT(VARCHAR(8), SYSDATETIME(), 3), '/', ''))
     FROM dbo.Leads l
     JOIN dbo.Meta_Leads_Staging s ON s.meta_lead_id = l.meta_lead_id AND s.import_status = 'Ready'
     WHERE l.lead_number IS NULL;

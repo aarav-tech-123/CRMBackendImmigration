@@ -1,19 +1,25 @@
 import crypto from "crypto";
 import axios from "axios";
 import { sql, poolPromise } from "../config/db.js";
+import { loadCampaignByCode } from "../helpers/campaignFields.js";
+import { normalizeCampaignType, normalizeRebuttalKey } from "../helpers/leadCampaigns.js";
 
 const GRAPH_VERSION = process.env.META_GRAPH_VERSION || "v21.0";
+// Overridable so the webhook can be tested against a fake Graph API.
+const GRAPH_BASE = process.env.META_GRAPH_BASE || "https://graph.facebook.com";
 const LEAD_FIELDS =
     "created_time,ad_id,ad_name,adset_id,adset_name,campaign_id,campaign_name,form_id,is_organic,platform,field_data";
 
 /**
- * Meta sends "2026-10-21T10:00:00+0000"; SQL Server only parses the
- * offset when it has a colon ("+00:00").
+ * Meta sends "2026-10-21T10:00:00+0000". Converted to UTC without an offset
+ * ("2026-10-21T10:00:00") so SQL Server stores the real moment.
  */
-const normalizeCreatedTime = (value) =>
-    typeof value === "string"
-        ? value.replace(/([+-]\d{2})(\d{2})$/, "$1:$2")
-        : value;
+const normalizeCreatedTime = (value) => {
+    if (typeof value !== "string") return value;
+    const fixed = value.replace(/([+-]\d{2})(\d{2})$/, "$1:$2");
+    const date = new Date(fixed);
+    return Number.isNaN(date.getTime()) ? value : date.toISOString().slice(0, 19);
+};
 
 /**
  * Graph API returns answers as field_data: [{ name, values: [..] }].
@@ -61,9 +67,48 @@ const isWantedCampaign = (lead) => {
     return campaignKeywords.some((k) => name.includes(k));
 };
 
+/**
+ * Which CRM campaign a Meta lead belongs to: "keyword=CAMPAIGN_CODE" pairs, matched
+ * (case-insensitive) against the Meta campaign name and the form name, first match wins.
+ * Default: anything with "canada" in it goes to the CANADA campaign.
+ */
+const campaignRules = (process.env.META_CAMPAIGN_MAP ?? "canada=CANADA")
+    .split(",")
+    .map((pair) => pair.split("="))
+    .filter(([keyword, code]) => keyword?.trim() && code?.trim())
+    .map(([keyword, code]) => ({ keyword: keyword.trim().toLowerCase(), code: normalizeCampaignType(code) }));
+
+/**
+ * Tags the lead with its CRM campaign and country (read by usp_ImportMetaLeads), and
+ * tidies dropdown answers to the campaign's options: Meta sends "british_columbia",
+ * the Province field lists "British Columbia".
+ */
+const tagCampaign = async (pool, lead) => {
+    const text = `${lead.campaign_name || ""} ${lead.form_name || ""}`.toLowerCase();
+    const rule = campaignRules.find(({ keyword }) => text.includes(keyword));
+    if (!rule) return;
+
+    lead._crm_campaign_type = rule.code;
+    const campaign = await loadCampaignByCode(pool, rule.code);
+    if (!campaign) return;
+    if (!campaign.is_active) {
+        console.warn(`Meta lead ${lead.id}: CRM campaign ${rule.code} is inactive`);
+    }
+    lead._crm_campaign_country = campaign.country_name;
+
+    for (const field of campaign.fields) {
+        if (field.field_type !== "dropdown" || !field.options.length) continue;
+        const key = Object.keys(lead).find((k) => normalizeRebuttalKey(k) === field.field_key);
+        if (!key || typeof lead[key] !== "string") continue;
+        const squash = (v) => String(v).toLowerCase().replace(/[^a-z0-9]+/g, "");
+        const option = field.options.find((o) => squash(o) === squash(lead[key]));
+        if (option) lead[key] = option;
+    }
+};
+
 const fetchGraphLead = async (leadgenId) => {
     const { data } = await axios.get(
-        `https://graph.facebook.com/${GRAPH_VERSION}/${leadgenId}`,
+        `${GRAPH_BASE}/${GRAPH_VERSION}/${leadgenId}`,
         {
             params: {
                 fields: LEAD_FIELDS,
@@ -171,6 +216,7 @@ export const receiveMetaWebhook = async (req, res) => {
         for (const id of leadgenIds) {
             const lead = flattenGraphLead(await fetchGraphLead(id));
             if (isWantedCampaign(lead)) {
+                await tagCampaign(pool, lead);
                 leads.push(lead);
             } else {
                 console.log(`Meta lead ${id} skipped (campaign: ${lead.campaign_name || "none"})`);
