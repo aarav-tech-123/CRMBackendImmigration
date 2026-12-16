@@ -112,15 +112,20 @@ BEGIN
                                @LockOwner='Transaction', @LockTimeout=30000;
     IF @lock < 0 THROW 50002, 'Another Meta import is running.', 1;
 
-    -- 3a. Parse the known fields out of the JSON
+    -- 3a. Parse the known fields out of the JSON.
+    --     A phone counts only if it is 7-15 digits (Meta's test leads carry text like
+    --     "<test lead: dummy data for phone_number>"); an email only if it looks like one.
+    --     Bad values are left out instead of failing the whole import.
     UPDATE s SET
         meta_lead_id = REPLACE(JSON_VALUE(raw_json, '$.id'), 'l:', ''),
-        norm_email   = NULLIF(LOWER(LTRIM(RTRIM(JSON_VALUE(raw_json, '$.email')))), ''),
-        norm_phone   = NULLIF(RIGHT(
-                          REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(
-                          ISNULL(JSON_VALUE(raw_json, '$.phone_number'), ''),
-                          'p:',''),'+',''),' ',''),'-',''),'(',''),')',''), 10), '')
+        norm_email   = CASE WHEN e.v LIKE '_%@_%._%' AND e.v NOT LIKE '% %' AND LEN(e.v) <= 150 THEN e.v END,
+        norm_phone   = CASE WHEN p.v <> '' AND p.v NOT LIKE '%[^0-9]%' AND LEN(p.v) BETWEEN 7 AND 15
+                            THEN RIGHT(p.v, 10) END
     FROM dbo.Meta_Leads_Staging s
+    CROSS APPLY (SELECT LOWER(LTRIM(RTRIM(ISNULL(JSON_VALUE(s.raw_json, '$.email'), '')))) AS v) e
+    CROSS APPLY (SELECT REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(
+                        ISNULL(JSON_VALUE(s.raw_json, '$.phone_number'), ''),
+                        'p:',''),'+',''),' ',''),'-',''),'(',''),')','') AS v) p
     WHERE import_status = 'Pending';
 
     -- 3b. Reject rows we cannot contact / identify
@@ -179,7 +184,8 @@ BEGIN
     --     rebuttals = every key in the JSON that is NOT already a dedicated column,
     --     so future form questions land here automatically.
     INSERT dbo.Leads
-    (   first_name, last_name, full_name, mobile_number, alt_phone_number,
+    (   lead_number,
+        first_name, last_name, full_name, mobile_number, alt_phone_number,
         email_address, source, lead_status, is_converted,
         is_connected, created_at, updated_at,
         lead_date, campaign_type, campaign_country,
@@ -189,15 +195,19 @@ BEGIN
         meta_is_organic, meta_inbox_url,
         rebuttals )
     SELECT
-        ISNULL(j.first_name, j.full_name), ISNULL(j.last_name, ''),
-        LTRIM(RTRIM(COALESCE(NULLIF(CONCAT(j.first_name,' ',j.last_name),' '), j.full_name))),
-        ISNULL(REPLACE(REPLACE(j.phone,'p:',''),' ',''), ''),   -- mobile_number is NOT NULL
-        REPLACE(REPLACE(j.work_phone,'p:',''),' ',''),
+        -- lead_number is UNIQUE (only one NULL allowed), so each row gets a temporary one,
+        -- replaced by the real L<id>-DDMMYY number in step 3f
+        CONCAT('TMP-', CONVERT(VARCHAR(36), NEWID())),
+        LEFT(ISNULL(j.first_name, j.full_name), 100), LEFT(ISNULL(j.last_name, ''), 100),
+        LEFT(LTRIM(RTRIM(COALESCE(NULLIF(CONCAT(j.first_name,' ',j.last_name),' '), j.full_name))), 250),
+        CASE WHEN s.norm_phone IS NOT NULL THEN LEFT(REPLACE(REPLACE(j.phone,'p:',''),' ',''), 30) ELSE '' END,   -- mobile_number is NOT NULL
+        CASE WHEN f.wp <> '' AND f.wp NOT LIKE '%[^0-9]%' AND LEN(f.wp) BETWEEN 7 AND 15
+             THEN LEFT(REPLACE(REPLACE(j.work_phone,'p:',''),' ',''), 30) END,
         s.norm_email,
         'Meta Ads', @default_status, 0,
         0, ISNULL(f.created_utc, SYSDATETIME()), SYSDATETIME(),
         f.created_utc, j.crm_campaign_type, j.crm_campaign_country,
-        j.english_test, j.income_band,
+        LEFT(j.english_test, 50), LEFT(j.income_band, 100),
         s.meta_lead_id, f.created_utc,
         j.ad_id, j.ad_name, j.adset_id, j.adset_name, j.campaign_id, j.campaign_name,
         j.form_id, j.form_name, j.platform,
@@ -229,14 +239,16 @@ BEGIN
         english_test NVARCHAR(200) '$."have_you_taken_an_approved_english_or_french_language_test?"'
     ) j
     -- the webhook already converts created_time to UTC ("2026-10-21T10:00:00")
-    CROSS APPLY (SELECT TRY_CONVERT(DATETIME2(0), j.created_time) AS created_utc) f
+    CROSS APPLY (SELECT TRY_CONVERT(DATETIME2(0), j.created_time) AS created_utc,
+                        REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(ISNULL(j.work_phone,''),
+                        'p:',''),'+',''),' ',''),'-',''),'(',''),')','') AS wp) f
     WHERE s.import_status = 'Ready';
 
     -- 3f. lead_number uses the same format as the rest of the CRM: L<id>-DDMMYY
     UPDATE l SET lead_number = CONCAT('L', l.lead_id, '-', REPLACE(CONVERT(VARCHAR(8), SYSDATETIME(), 3), '/', ''))
     FROM dbo.Leads l
     JOIN dbo.Meta_Leads_Staging s ON s.meta_lead_id = l.meta_lead_id AND s.import_status = 'Ready'
-    WHERE l.lead_number IS NULL;
+    WHERE l.lead_number LIKE 'TMP-%';
 
     -- 3g. Link staging rows to the new Leads rows
     UPDATE s SET import_status='Inserted', lead_id=l.lead_id, processed_at=SYSDATETIME()

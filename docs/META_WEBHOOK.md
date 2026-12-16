@@ -50,3 +50,15 @@ The names must match exactly.
 
 - `GET /api/v1/meta/leads/staging?status=Error|Duplicate|Pending|Inserted` (SuperAdmin / Manager)
 - `POST /api/v1/meta/leads/process` re-runs anything left Pending.
+
+## Meta Leads panel (SuperAdmin → Meta Leads)
+
+- **Setup:** run `database/meta_panel_schema.sql` once (creates `Meta_Form_Mappings`).
+- **Forms decide the campaign.** Add a Meta form ID to a campaign in the panel; its new leads land in that campaign
+  (a campaign can have many forms, a form belongs to one campaign).
+- **Unknown forms are held, not lost.** A lead from a form no campaign uses is saved as `Unmapped`. Adding the form to a
+  campaign imports those leads straight away.
+- **Duplicates** (same phone or email, or the same Meta lead) are not added again; the table shows which lead they matched
+  and a note is left on that lead.
+- Once the table exists, `META_CAMPAIGN_NAME_FILTER` and `META_CAMPAIGN_MAP` are no longer used.
+- Optional `META_PAGE_ID`: the panel finds the Page from the token if it is not set.

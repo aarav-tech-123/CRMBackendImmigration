@@ -79,20 +79,16 @@ const campaignRules = (process.env.META_CAMPAIGN_MAP ?? "canada=CANADA")
     .map(([keyword, code]) => ({ keyword: keyword.trim().toLowerCase(), code: normalizeCampaignType(code) }));
 
 /**
- * Tags the lead with its CRM campaign and country (read by usp_ImportMetaLeads), and
+ * Tags the lead with a CRM campaign and its country (read by usp_ImportMetaLeads), and
  * tidies dropdown answers to the campaign's options: Meta sends "british_columbia",
  * the Province field lists "British Columbia".
  */
-const tagCampaign = async (pool, lead) => {
-    const text = `${lead.campaign_name || ""} ${lead.form_name || ""}`.toLowerCase();
-    const rule = campaignRules.find(({ keyword }) => text.includes(keyword));
-    if (!rule) return;
-
-    lead._crm_campaign_type = rule.code;
-    const campaign = await loadCampaignByCode(pool, rule.code);
+const tagCampaignByCode = async (pool, lead, code) => {
+    lead._crm_campaign_type = code;
+    const campaign = await loadCampaignByCode(pool, code);
     if (!campaign) return;
     if (!campaign.is_active) {
-        console.warn(`Meta lead ${lead.id}: CRM campaign ${rule.code} is inactive`);
+        console.warn(`Meta lead ${lead.id}: CRM campaign ${code} is inactive`);
     }
     lead._crm_campaign_country = campaign.country_name;
 
@@ -103,6 +99,57 @@ const tagCampaign = async (pool, lead) => {
         const squash = (v) => String(v).toLowerCase().replace(/[^a-z0-9]+/g, "");
         const option = field.options.find((o) => squash(o) === squash(lead[key]));
         if (option) lead[key] = option;
+    }
+};
+
+/** Old behaviour (no mapping table): campaign picked by keyword from META_CAMPAIGN_MAP. */
+const tagCampaign = async (pool, lead) => {
+    const text = `${lead.campaign_name || ""} ${lead.form_name || ""}`.toLowerCase();
+    const rule = campaignRules.find(({ keyword }) => text.includes(keyword));
+    if (rule) await tagCampaignByCode(pool, lead, rule.code);
+};
+
+/** { form_id: campaign code } from the panel, or null if the mapping table is not there yet. */
+export const loadFormMap = async (pool) => {
+    try {
+        const rows = (await pool.request().query(`
+            SELECT M.form_id, C.code FROM dbo.Meta_Form_Mappings M
+            JOIN dbo.Campaigns C ON C.campaign_id = M.campaign_id`)).recordset;
+        return Object.fromEntries(rows.map((r) => [r.form_id, r.code]));
+    } catch (error) {
+        if (/Invalid object name/i.test(error.message)) return null;
+        throw error;
+    }
+};
+
+/** The Page's lead forms, cached for a few minutes. Names are best effort. */
+let formsCache = { at: 0, forms: [] };
+export const fetchPageForms = async ({ force = false } = {}) => {
+    if (!force && Date.now() - formsCache.at < 10 * 60 * 1000 && formsCache.forms.length) return formsCache.forms;
+
+    const token = process.env.META_PAGE_ACCESS_TOKEN;
+    const page = process.env.META_PAGE_ID
+        || (await axios.get(`${GRAPH_BASE}/${GRAPH_VERSION}/me`, { params: { fields: "id", access_token: token }, timeout: 15000 })).data.id;
+
+    const forms = [];
+    let url = `${GRAPH_BASE}/${GRAPH_VERSION}/${page}/leadgen_forms`;
+    let params = { fields: "id,name,status,leads_count,created_time", limit: 100, access_token: token };
+    while (url && forms.length < 1000) {
+        const { data } = await axios.get(url, { params, timeout: 20000 });
+        forms.push(...(data.data || []));
+        url = data.paging?.next || null;
+        params = undefined; // "next" already carries them
+    }
+    formsCache = { at: Date.now(), forms };
+    return forms;
+};
+
+const formName = async (formId) => {
+    try {
+        return (await fetchPageForms()).find((f) => f.id === formId)?.name || null;
+    } catch (error) {
+        console.warn("Meta form names unavailable:", error.response?.data?.error?.message || error.message);
+        return formsCache.forms.find((f) => f.id === formId)?.name || null;
     }
 };
 
@@ -143,6 +190,33 @@ const stageLeads = async (pool, leads) => {
     }
 
     return batchId;
+};
+
+/** Keeps a lead whose form is not mapped yet; imported once the form is added to a campaign. */
+const holdLead = async (pool, lead) => {
+    await pool.request()
+        .input("id", sql.NVarChar(50), String(lead.id))
+        .input("raw", sql.NVarChar(sql.MAX), JSON.stringify(lead))
+        .query(`
+            IF NOT EXISTS (SELECT 1 FROM dbo.Meta_Leads_Staging WHERE meta_lead_id = @id AND import_status = 'Unmapped')
+                INSERT INTO dbo.Meta_Leads_Staging (raw_json, meta_lead_id, import_status)
+                VALUES (@raw, @id, 'Unmapped')`);
+};
+
+/** After a form is added to a campaign: tag its held leads, then import them. */
+export const releaseHeldLeads = async (pool, formId, code, name) => {
+    const held = (await pool.request().input("form", sql.NVarChar(50), formId).query(`
+        SELECT stg_id, raw_json FROM dbo.Meta_Leads_Staging
+        WHERE import_status = 'Unmapped' AND JSON_VALUE(raw_json, '$.form_id') = @form`)).recordset;
+
+    for (const row of held) {
+        const lead = JSON.parse(row.raw_json);
+        if (name) lead.form_name = name;
+        await tagCampaignByCode(pool, lead, code);
+        await pool.request().input("id", sql.BigInt, row.stg_id).input("raw", sql.NVarChar(sql.MAX), JSON.stringify(lead))
+            .query("UPDATE dbo.Meta_Leads_Staging SET raw_json = @raw, import_status = 'Pending' WHERE stg_id = @id");
+    }
+    return held.length ? { released: held.length, ...(await processStaging(pool)) } : { released: 0 };
 };
 
 /** Parses, de-duplicates and inserts everything Pending in staging. */
@@ -212,10 +286,23 @@ export const receiveMetaWebhook = async (req, res) => {
         }
 
         const pool = await poolPromise;
+        const formMap = await loadFormMap(pool);
         const leads = [];
         for (const id of leadgenIds) {
             const lead = flattenGraphLead(await fetchGraphLead(id));
-            if (isWantedCampaign(lead)) {
+
+            if (formMap) {
+                // Panel mode: the form decides the campaign.
+                const code = formMap[String(lead.form_id)];
+                lead.form_name = (await formName(String(lead.form_id))) || undefined;
+                if (!code) {
+                    await holdLead(pool, lead);
+                    console.log(`Meta lead ${id} held: form ${lead.form_id} is not in any campaign`);
+                    continue;
+                }
+                await tagCampaignByCode(pool, lead, code);
+                leads.push(lead);
+            } else if (isWantedCampaign(lead)) {
                 await tagCampaign(pool, lead);
                 leads.push(lead);
             } else {

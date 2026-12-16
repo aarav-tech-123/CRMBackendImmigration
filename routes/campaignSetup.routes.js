@@ -6,9 +6,10 @@ import {
 } from "../controllers/campaignSetup.controller.js";
 
 const router = express.Router();
-const admin = [verifyToken, authorize(["SuperAdmin"])];
+// Marketing manages campaigns and fields from the Meta Leads panel
+const admin = [verifyToken, authorize(["SuperAdmin", "Marketing"])];
 
-router.get("/", verifyToken, authorize(["Manager", "Agent", "SuperAdmin"]), getSetup);
+router.get("/", verifyToken, authorize(["Manager", "Agent", "SuperAdmin", "Marketing"]), getSetup);
 router.post("/countries", admin, createCountry);
 router.patch("/countries/:id", admin, updateCountry);
 router.post("/campaigns", admin, createCampaign);

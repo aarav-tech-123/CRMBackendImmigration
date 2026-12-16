@@ -7,6 +7,10 @@ import {
     listMetaStaging
 } from "../controllers/metaLeads.controller.js";
 
+import {
+    getSummary, listLeads, listCampaignForms, listMetaForms, addForm, removeForm
+} from "../controllers/metaPanel.controller.js";
+
 const router = express.Router();
 
 const auth = [verifyToken, authorize(["SuperAdmin", "Manager"])];
@@ -18,5 +22,14 @@ router.post("/webhook", receiveMetaWebhook);
 // Internal
 router.post("/leads/process", ...auth, processPendingMetaLeads);
 router.get("/leads/staging", ...auth, listMetaStaging);
+
+// Meta Leads panel
+const admin = [verifyToken, authorize(["SuperAdmin", "Marketing"])];
+router.get("/panel/summary", ...admin, getSummary);
+router.get("/panel/leads", ...admin, listLeads);
+router.get("/panel/forms", ...admin, listCampaignForms);
+router.get("/panel/meta-forms", ...admin, listMetaForms);
+router.post("/panel/campaigns/:id/forms", ...admin, addForm);
+router.delete("/panel/forms/:id", ...admin, removeForm);
 
 export default router;
