@@ -57,22 +57,17 @@ export const getSummary = handle("getSummary", async (req, res, pool) => {
     });
 });
 
-export const listLeads = handle("listLeads", async (req, res, pool) => {
-    const page = Math.max(1, parsePositiveInt(req.query.page) || 1);
-    const size = Math.min(100, parsePositiveInt(req.query.page_size) || 25);
+/** The table's filters (status, campaign, today, search) as a FROM clause plus a request that has them bound. */
+const filteredLeads = (req, pool) => {
     const status = STATUS_FILTERS.includes(req.query.status) ? req.query.status : null;
-    const campaignId = parsePositiveInt(req.query.campaign_id);
     const search = String(req.query.search || "").trim().slice(0, 100) || null;
-    const today = req.query.today === "1";
 
     const request = pool.request()
         .input("tz", sql.Int, tzMinutes(req))
         .input("status", sql.VarChar(12), status)
-        .input("campaign", sql.Int, campaignId)
+        .input("campaign", sql.Int, parsePositiveInt(req.query.campaign_id))
         .input("search", sql.NVarChar(100), search ? `%${search}%` : null)
-        .input("today", sql.Bit, today)
-        .input("skip", sql.Int, (page - 1) * size)
-        .input("size", sql.Int, size);
+        .input("today", sql.Bit, req.query.today === "1");
 
     const from = `
         FROM dbo.Meta_Leads_Staging s
@@ -88,25 +83,30 @@ export const listLeads = handle("listLeads", async (req, res, pool) => {
                OR JSON_VALUE(s.raw_json, '$.email') LIKE @search
                OR JSON_VALUE(s.raw_json, '$.phone_number') LIKE @search)`;
 
+    return { request, from };
+};
+
+const ROW_COLUMNS = `
+    s.stg_id, s.meta_lead_id, s.import_status, s.duplicate_reason, s.error_message,
+    s.received_at, s.lead_id, ${FORM_ID} AS form_id,
+    COALESCE(JSON_VALUE(s.raw_json, '$.form_name'), l.meta_form_name) AS form_name,
+    ISNULL(l.full_name, LTRIM(RTRIM(CONCAT(JSON_VALUE(s.raw_json, '$.first_name'), ' ',
+           JSON_VALUE(s.raw_json, '$.last_name'))))) AS name,
+    ISNULL(l.mobile_number, JSON_VALUE(s.raw_json, '$.phone_number')) AS phone,
+    ISNULL(l.email_address, JSON_VALUE(s.raw_json, '$.email')) AS email,
+    l.lead_number, c.name AS campaign_name`;
+
+export const listLeads = handle("listLeads", async (req, res, pool) => {
+    const page = Math.max(1, parsePositiveInt(req.query.page) || 1);
+    const size = Math.min(100, parsePositiveInt(req.query.page_size) || 25);
+    const { request, from } = filteredLeads(req, pool);
+
     const [rows, total] = await Promise.all([
-        request.query(`
-            SELECT s.stg_id, s.meta_lead_id, s.import_status, s.duplicate_reason, s.error_message,
-                   s.received_at, s.lead_id, ${FORM_ID} AS form_id,
-                   COALESCE(JSON_VALUE(s.raw_json, '$.form_name'), l.meta_form_name) AS form_name,
-                   ISNULL(l.full_name, LTRIM(RTRIM(CONCAT(JSON_VALUE(s.raw_json, '$.first_name'), ' ',
-                          JSON_VALUE(s.raw_json, '$.last_name'))))) AS name,
-                   ISNULL(l.mobile_number, JSON_VALUE(s.raw_json, '$.phone_number')) AS phone,
-                   ISNULL(l.email_address, JSON_VALUE(s.raw_json, '$.email')) AS email,
-                   l.lead_number, c.name AS campaign_name,
-                   COALESCE(c.name, JSON_VALUE(s.raw_json, '$._crm_campaign_type')) AS campaign
-            ${from}
+        request.input("skip", sql.Int, (page - 1) * size).input("size", sql.Int, size).query(`
+            SELECT ${ROW_COLUMNS} ${from}
             ORDER BY s.stg_id DESC
             OFFSET @skip ROWS FETCH NEXT @size ROWS ONLY`),
-        pool.request()
-            .input("tz", sql.Int, tzMinutes(req)).input("status", sql.VarChar(12), status)
-            .input("campaign", sql.Int, campaignId).input("search", sql.NVarChar(100), search ? `%${search}%` : null)
-            .input("today", sql.Bit, today)
-            .query(`SELECT COUNT(*) AS n ${from}`)
+        filteredLeads(req, pool).request.query(`SELECT COUNT(*) AS n ${filteredLeads(req, pool).from}`)
     ]);
 
     return res.json({
@@ -114,6 +114,19 @@ export const listLeads = handle("listLeads", async (req, res, pool) => {
         data: rows.recordset,
         pagination: { page, page_size: size, total: total.recordset[0].n }
     });
+});
+
+const EXPORT_LIMIT = 50000;
+
+/** Every row matching the table's filters (not just one page), for download. */
+export const exportLeads = handle("exportLeads", async (req, res, pool) => {
+    const { request, from } = filteredLeads(req, pool);
+    const rows = await request.query(`
+        SELECT TOP (${EXPORT_LIMIT}) ${ROW_COLUMNS},
+               l.campaign_country, l.meta_platform, l.meta_ad_name, l.meta_adset_name, l.meta_campaign_name
+        ${from}
+        ORDER BY s.stg_id DESC`);
+    return res.json({ success: true, data: rows.recordset, truncated: rows.recordset.length >= EXPORT_LIMIT });
 });
 
 /** Every CRM campaign with the Meta forms attached to it and how many leads came through each. */

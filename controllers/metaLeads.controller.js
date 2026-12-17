@@ -78,6 +78,13 @@ const campaignRules = (process.env.META_CAMPAIGN_MAP ?? "canada=CANADA")
     .filter(([keyword, code]) => keyword?.trim() && code?.trim())
     .map(([keyword, code]) => ({ keyword: keyword.trim().toLowerCase(), code: normalizeCampaignType(code) }));
 
+/** Answers usp_ImportMetaLeads reads by their exact Meta name; renaming them would lose the dedicated column. */
+const KEYS_READ_BY_IMPORT = new Set([
+    "income_band_(per_month)",
+    "have_you_taken_an_approved_english_or_french_language_test?",
+    "first_name", "last_name", "full_name", "phone_number", "work_phone_number", "email"
+]);
+
 /**
  * Tags the lead with a CRM campaign and its country (read by usp_ImportMetaLeads), and
  * tidies dropdown answers to the campaign's options: Meta sends "british_columbia",
@@ -93,6 +100,14 @@ const tagCampaignByCode = async (pool, lead, code) => {
     lead._crm_campaign_country = campaign.country_name;
 
     for (const field of campaign.fields) {
+        // Meta names questions like "what_is_your_profession?"; the campaign field is stored
+        // as "what_is_your_profession". Rename the answer so the two match.
+        const found = Object.keys(lead).find((k) => !KEYS_READ_BY_IMPORT.has(k) && normalizeRebuttalKey(k) === field.field_key);
+        if (found && found !== field.field_key && lead[field.field_key] === undefined) {
+            lead[field.field_key] = lead[found];
+            delete lead[found];
+        }
+
         if (field.field_type !== "dropdown" || !field.options.length) continue;
         const key = Object.keys(lead).find((k) => normalizeRebuttalKey(k) === field.field_key);
         if (!key || typeof lead[key] !== "string") continue;
