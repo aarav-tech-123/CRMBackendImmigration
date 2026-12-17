@@ -8,7 +8,7 @@ import {
 } from "../controllers/metaLeads.controller.js";
 
 import {
-    getSummary, listLeads, exportLeads, listCampaignForms, listMetaForms, addForm, removeForm
+    getSummary, listLeads, exportLeads, listQuestionColumns, listCampaignForms, listMetaForms, addForm, removeForm
 } from "../controllers/metaPanel.controller.js";
 
 const router = express.Router();
@@ -28,6 +28,7 @@ const admin = [verifyToken, authorize(["SuperAdmin", "Marketing"])];
 router.get("/panel/summary", ...admin, getSummary);
 router.get("/panel/leads", ...admin, listLeads);
 router.get("/panel/leads/export", ...admin, exportLeads);
+router.get("/panel/question-columns", ...admin, listQuestionColumns);
 router.get("/panel/forms", ...admin, listCampaignForms);
 router.get("/panel/meta-forms", ...admin, listMetaForms);
 router.post("/panel/campaigns/:id/forms", ...admin, addForm);

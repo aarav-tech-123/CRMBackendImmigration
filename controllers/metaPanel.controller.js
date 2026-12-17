@@ -1,6 +1,7 @@
 // Meta Leads panel: totals, lead table, and which Meta forms feed which campaign.
 import { sql, poolPromise } from "../config/db.js";
 import { parsePositiveInt } from "../helpers/parsers.js";
+import { normalizeRebuttalKey } from "../helpers/leadCampaigns.js";
 import { fetchPageForms, releaseHeldLeads } from "./metaLeads.controller.js";
 
 const bad = (res, message, status = 400) => res.status(status).json({ success: false, message });
@@ -94,7 +95,31 @@ const ROW_COLUMNS = `
            JSON_VALUE(s.raw_json, '$.last_name'))))) AS name,
     ISNULL(l.mobile_number, JSON_VALUE(s.raw_json, '$.phone_number')) AS phone,
     ISNULL(l.email_address, JSON_VALUE(s.raw_json, '$.email')) AS email,
-    l.lead_number, c.name AS campaign_name`;
+    l.lead_number, c.name AS campaign_name,
+    l.campaign_country, l.meta_platform, l.meta_ad_name, l.meta_adset_name, l.meta_campaign_name,
+    s.raw_json`;
+
+// Contact details and Meta ids have their own columns; everything else on a form is a question.
+const NOT_QUESTIONS = new Set([
+    "id", "created_time", "ad_id", "ad_name", "adset_id", "adset_name", "campaign_id", "campaign_name",
+    "form_id", "form_name", "is_organic", "platform", "inbox_url", "first_name", "last_name", "full_name",
+    "phone_number", "work_phone_number", "email", "_crm_campaign_type", "_crm_campaign_country"
+]);
+
+const questionsOf = (rawJson) => {
+    try {
+        return Object.entries(JSON.parse(rawJson))
+            .filter(([key, value]) => !NOT_QUESTIONS.has(key) && value !== null && String(value).trim() !== "");
+    } catch {
+        return [];
+    }
+};
+
+/** Drops the raw JSON and adds `answers`: the form's answers keyed by normalized question. */
+const withAnswers = ({ raw_json, ...row }) => ({
+    ...row,
+    answers: Object.fromEntries(questionsOf(raw_json).map(([key, value]) => [normalizeRebuttalKey(key), String(value)]))
+});
 
 export const listLeads = handle("listLeads", async (req, res, pool) => {
     const page = Math.max(1, parsePositiveInt(req.query.page) || 1);
@@ -111,7 +136,7 @@ export const listLeads = handle("listLeads", async (req, res, pool) => {
 
     return res.json({
         success: true,
-        data: rows.recordset,
+        data: rows.recordset.map(withAnswers),
         pagination: { page, page_size: size, total: total.recordset[0].n }
     });
 });
@@ -122,11 +147,43 @@ const EXPORT_LIMIT = 50000;
 export const exportLeads = handle("exportLeads", async (req, res, pool) => {
     const { request, from } = filteredLeads(req, pool);
     const rows = await request.query(`
-        SELECT TOP (${EXPORT_LIMIT}) ${ROW_COLUMNS},
-               l.campaign_country, l.meta_platform, l.meta_ad_name, l.meta_adset_name, l.meta_campaign_name
-        ${from}
+        SELECT TOP (${EXPORT_LIMIT}) ${ROW_COLUMNS} ${from}
         ORDER BY s.stg_id DESC`);
-    return res.json({ success: true, data: rows.recordset, truncated: rows.recordset.length >= EXPORT_LIMIT });
+    return res.json({ success: true, data: rows.recordset.map(withAnswers), truncated: rows.recordset.length >= EXPORT_LIMIT });
+});
+
+/**
+ * Every question that has appeared on a form (webhook leads) or is a campaign field, for the
+ * table's "add column" search. key = normalized question; label keeps Meta's wording ("?" included).
+ */
+export const listQuestionColumns = handle("listQuestionColumns", async (req, res, pool) => {
+    const [raw, fields] = await Promise.all([
+        pool.request().query("SELECT raw_json FROM dbo.Meta_Leads_Staging"),
+        pool.request().query("SELECT field_key, label FROM dbo.CampaignFields WHERE is_active = 1")
+    ]);
+
+    const columns = new Map();
+    const words = (text) => {
+        const spaced = text.replace(/_+/g, " ").replace(/\s+/g, " ").trim();
+        return spaced.charAt(0).toUpperCase() + spaced.slice(1);
+    };
+    raw.recordset.forEach(({ raw_json }) => questionsOf(raw_json).forEach(([key]) => {
+        const id = normalizeRebuttalKey(key);
+        const entry = columns.get(id) ?? { key: id, label: words(key), count: 0 };
+        entry.count += 1;
+        // prefer the wording that kept its question mark
+        if (key.endsWith("?")) { entry.label = words(key); entry.question = true; }
+        columns.set(id, entry);
+    }));
+    // a field you named yourself wins over Meta's wording
+    fields.recordset.forEach((f) => {
+        const entry = columns.get(f.field_key) ?? { key: f.field_key, label: f.label, count: 0 };
+        // a field keeps the name you gave it; the "?" Meta used is added back if you left it out
+        entry.label = entry.question && !f.label.trim().endsWith("?") ? `${f.label.trim()}?` : f.label;
+        columns.set(f.field_key, entry);
+    });
+
+    return res.json({ success: true, data: [...columns.values()].map(({ question, ...c }) => c).sort((a, b) => a.label.localeCompare(b.label)) });
 });
 
 /** Every CRM campaign with the Meta forms attached to it and how many leads came through each. */
