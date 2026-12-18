@@ -13,6 +13,8 @@ import { loadCampaignByCode, validateAnswers, answersByKey } from '../helpers/ca
 
 
 // CREATE Lead
+const MARKETING_SOURCE = 'Marketing';
+
 export const createLead = async (req, res, next) => {
     const pool = await poolPromise;
     const transaction = new sql.Transaction(pool);
@@ -69,6 +71,14 @@ export const createLead = async (req, res, next) => {
         // An agent's list needs assigned_to AND center to match, so a lead
         // they don't give to someone else is theirs, in their center.
         // ============================================================
+
+        // Marketing adds leads for the team to pick up: never assigned, never converted,
+        // in their own centre, and tagged so they can find (and edit) them later.
+        if (req.user?.role === 'Marketing') {
+            data.assigned_to = null;
+            data.center_code = req.user.center_code || null;
+            data.source = MARKETING_SOURCE;
+        }
 
         if (req.user?.role === 'Agent') {
             data.assigned_to = data.assigned_to || req.user.id;
@@ -1666,6 +1676,21 @@ export const updateLead = async (req, res, next) => {
                 success: false,
                 message: 'No data provided for update'
             });
+        }
+
+        // Marketing edits contact details only, and only on leads from Meta or that Marketing added.
+        const isMarketing = req.user?.role === 'Marketing';
+        if (isMarketing) {
+            for (const key of ['is_converted', 'is_connected', 'center_code', 'lead_status', 'assigned_to']) delete data[key];
+            if (Object.keys(data).length === 0) {
+                return res.status(400).json({ success: false, message: 'No editable fields provided' });
+            }
+            const owned = await pool.request()
+                .input('lead_id', sql.Int, leadId)
+                .query(`SELECT 1 AS ok FROM dbo.Leads WHERE lead_id = @lead_id AND (meta_lead_id IS NOT NULL OR source = '${MARKETING_SOURCE}')`);
+            if (owned.recordset.length === 0) {
+                return res.status(403).json({ success: false, message: 'Marketing can only edit Meta leads and leads added by Marketing' });
+            }
         }
 
         const userId = req.user?.id || null;

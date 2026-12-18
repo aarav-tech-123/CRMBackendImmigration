@@ -9,7 +9,7 @@ const router = express.Router();
 
 
 // All routes require SuperAdmin authorization
-router.post("/create", verifyToken, authorize(["SuperAdmin", "Manager", "Agent"]), createLead);
+router.post("/create", verifyToken, authorize(["SuperAdmin", "Manager", "Agent", "Marketing"]), createLead);
 router.get("/", verifyToken, authorize(["SuperAdmin"]), getAllLeads);
 router.put("/assign/:id", verifyToken, authorize(["SuperAdmin"]), assignLead)
 router.delete("/:id", verifyToken, authorize(["SuperAdmin"]), deleteLead);
@@ -24,7 +24,7 @@ router.put("/campaign/bulk-tag", verifyToken, authorize(["Manager", "SuperAdmin"
 
 // Common routes for both agent and super admin
 router.get("/:id", verifyToken, authorize(["Agent", "SuperAdmin"]), getLeadById);
-router.patch("/:id", verifyToken, authorize(["SuperAdmin", "Agent"]), updateLead);
+router.patch("/:id", verifyToken, authorize(["SuperAdmin", "Agent", "Marketing"]), updateLead);
 router.put("/status/update/:id", verifyToken, authorize(["SuperAdmin", "Agent"]), updateLeadStatus)
 router.put("/isConnected/:id", verifyToken, authorize(["SuperAdmin", "Agent"]), updateLeadIsConnected)
 

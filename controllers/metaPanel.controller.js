@@ -120,6 +120,7 @@ const ROW_COLUMNS = `
     ISNULL(l.email_address, JSON_VALUE(s.raw_json, '$.email')) AS email,
     l.lead_number, l.assigned_to, au.name AS assigned_to_name, c.name AS campaign_name,
     l.campaign_country, l.meta_platform, l.meta_ad_name, l.meta_adset_name, l.meta_campaign_name,
+    l.first_name, l.middle_name, l.last_name, l.alt_phone_number, l.alt_email, l.remark, l.source,
     s.raw_json`;
 
 // Contact details and Meta ids have their own columns; everything else on a form is a question.
@@ -169,10 +170,25 @@ const EXPORT_LIMIT = 50000;
 /** Every row matching the table's filters (not just one page), for download. */
 export const exportLeads = handle("exportLeads", async (req, res, pool) => {
     const { request, from } = filteredLeads(req, pool);
+    // Optional `limit`: only the newest N leads (never more than the export cap).
+    const limit = Math.min(EXPORT_LIMIT, parsePositiveInt(req.query.limit) || EXPORT_LIMIT);
     const rows = await request.query(`
-        SELECT TOP (${EXPORT_LIMIT}) ${ROW_COLUMNS} ${from}
+        SELECT TOP (${limit}) ${ROW_COLUMNS} ${from}
         ORDER BY s.stg_id DESC`);
-    return res.json({ success: true, data: rows.recordset.map(withAnswers), truncated: rows.recordset.length >= EXPORT_LIMIT });
+    return res.json({ success: true, data: rows.recordset.map(withAnswers), truncated: rows.recordset.length >= limit && limit === EXPORT_LIMIT });
+});
+
+/** Leads Marketing added by hand (source "Marketing"), newest first, so they can be found and edited. */
+export const listAddedLeads = handle("listAddedLeads", async (req, res, pool) => {
+    const rows = await pool.request().query(`
+        SELECT TOP (50) l.lead_id, l.lead_number, l.full_name AS name, l.first_name, l.middle_name, l.last_name,
+               l.mobile_number AS phone, l.alt_phone_number, l.email_address AS email, l.alt_email, l.remark, l.source,
+               l.created_at, l.assigned_to, au.name AS assigned_to_name, l.campaign_type, l.campaign_country
+        FROM dbo.Leads l
+        LEFT JOIN dbo.Users au ON au.id = l.assigned_to
+        WHERE l.source = 'Marketing'
+        ORDER BY l.lead_id DESC`);
+    return res.json({ success: true, data: rows.recordset });
 });
 
 /**
