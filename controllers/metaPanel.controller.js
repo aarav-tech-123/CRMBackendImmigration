@@ -58,27 +58,50 @@ export const getSummary = handle("getSummary", async (req, res, pool) => {
     });
 });
 
-/** The table's filters (status, campaign, today, search) as a FROM clause plus a request that has them bound. */
+/** A YYYY-MM-DD query value that is a real calendar day, else null. */
+const isoDay = (value) => {
+    const v = String(value || "");
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) return null;
+    const d = new Date(`${v}T00:00:00Z`);
+    return Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== v ? null : v;
+};
+
+/**
+ * The table's filters (status, campaign, today, date range, assignment, search) as a FROM clause
+ * plus a request that has them bound. date_from / date_to are the user's own calendar days
+ * (the `tz` offset moves received_at into their day), both ends included.
+ */
 const filteredLeads = (req, pool) => {
     const status = STATUS_FILTERS.includes(req.query.status) ? req.query.status : null;
     const search = String(req.query.search || "").trim().slice(0, 100) || null;
+    const assigned = String(req.query.assigned || "");
 
     const request = pool.request()
         .input("tz", sql.Int, tzMinutes(req))
         .input("status", sql.VarChar(12), status)
         .input("campaign", sql.Int, parsePositiveInt(req.query.campaign_id))
         .input("search", sql.NVarChar(100), search ? `%${search}%` : null)
-        .input("today", sql.Bit, req.query.today === "1");
+        .input("today", sql.Bit, req.query.today === "1")
+        .input("date_from", sql.VarChar(10), isoDay(req.query.date_from))
+        .input("date_to", sql.VarChar(10), isoDay(req.query.date_to))
+        // assignment filters look at new leads only (a duplicate row points at someone else's existing lead)
+        .input("only_unassigned", sql.Bit, assigned === "unassigned")
+        .input("assigned_to", sql.Int, /^\d+$/.test(assigned) ? Number(assigned) : null);
 
     const from = `
         FROM dbo.Meta_Leads_Staging s
         LEFT JOIN dbo.Leads l ON l.lead_id = s.lead_id
+        LEFT JOIN dbo.Users au ON au.id = l.assigned_to
         LEFT JOIN dbo.Meta_Form_Mappings m ON m.form_id = ${FORM_ID}
         LEFT JOIN dbo.Campaigns c ON c.campaign_id = m.campaign_id
         WHERE (@status IS NULL OR s.import_status = @status)
           AND (@campaign IS NULL OR m.campaign_id = @campaign)
           AND (@today = 0 OR CAST(DATEADD(MINUTE, @tz, s.received_at) AS DATE)
                            = CAST(DATEADD(MINUTE, @tz, SYSUTCDATETIME()) AS DATE))
+          AND (@date_from IS NULL OR CAST(DATEADD(MINUTE, @tz, s.received_at) AS DATE) >= CAST(@date_from AS DATE))
+          AND (@date_to IS NULL OR CAST(DATEADD(MINUTE, @tz, s.received_at) AS DATE) <= CAST(@date_to AS DATE))
+          AND (@only_unassigned = 0 OR (s.import_status = 'Inserted' AND s.lead_id IS NOT NULL AND l.assigned_to IS NULL))
+          AND (@assigned_to IS NULL OR (s.import_status = 'Inserted' AND l.assigned_to = @assigned_to))
           AND (@search IS NULL OR s.meta_lead_id LIKE @search OR l.full_name LIKE @search
                OR l.email_address LIKE @search OR l.mobile_number LIKE @search
                OR JSON_VALUE(s.raw_json, '$.email') LIKE @search
@@ -95,7 +118,7 @@ const ROW_COLUMNS = `
            JSON_VALUE(s.raw_json, '$.last_name'))))) AS name,
     ISNULL(l.mobile_number, JSON_VALUE(s.raw_json, '$.phone_number')) AS phone,
     ISNULL(l.email_address, JSON_VALUE(s.raw_json, '$.email')) AS email,
-    l.lead_number, c.name AS campaign_name,
+    l.lead_number, l.assigned_to, au.name AS assigned_to_name, c.name AS campaign_name,
     l.campaign_country, l.meta_platform, l.meta_ad_name, l.meta_adset_name, l.meta_campaign_name,
     s.raw_json`;
 
