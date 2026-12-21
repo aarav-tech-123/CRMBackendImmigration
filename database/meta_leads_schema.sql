@@ -199,7 +199,7 @@ BEGIN
         -- replaced by the real L<id>-DDMMYY number in step 3f
         CONCAT('TMP-', CONVERT(VARCHAR(36), NEWID())),
         LEFT(ISNULL(j.first_name, j.full_name), 100), LEFT(ISNULL(j.last_name, ''), 100),
-        LEFT(LTRIM(RTRIM(COALESCE(NULLIF(CONCAT(j.first_name,' ',j.last_name),' '), j.full_name))), 250),
+        LEFT(COALESCE(NULLIF(LTRIM(RTRIM(CONCAT(j.first_name,' ',j.last_name))), ''), NULLIF(LTRIM(RTRIM(j.full_name)), ''), 'Meta lead'), 250),  -- full_name is NOT NULL: a blank name must not fail the whole batch
         CASE WHEN s.norm_phone IS NOT NULL THEN LEFT(REPLACE(REPLACE(j.phone,'p:',''),' ',''), 30) ELSE '' END,   -- mobile_number is NOT NULL
         CASE WHEN f.wp <> '' AND f.wp NOT LIKE '%[^0-9]%' AND LEN(f.wp) BETWEEN 7 AND 15
              THEN LEFT(REPLACE(REPLACE(j.work_phone,'p:',''),' ',''), 30) END,
