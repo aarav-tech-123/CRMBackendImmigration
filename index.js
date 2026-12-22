@@ -43,6 +43,7 @@ import documentTypeRoutes from "./routes/utils/documentType.routes.js"
 import documentStatusRoutes from "./routes/utils/documentStatus.routes.js"
 import caseDocumentRequirementRoutes from "./routes/caseDocumentRequirement.routes.js"
 import caseDocumentRoutes from "./routes/caseDocument.routes.js"
+import searchRoutes from "./routes/search.routes.js"
 import leadDocumentRoutes from "./routes/leadDocument.routes.js"
 import immigrationPipelineRoutes from "./routes/immigrationPipeline.routes.js"
 import immigrationStatsRoutes from "./routes/dashboardStats.routes.js"
@@ -122,6 +123,7 @@ app.use(`${api}/reminders`, reminderRoutes)
 app.use(`${api}/device-tokens`, deviceTokenRoutes)
 app.use(`${api}/campaign-setup`, campaignSetupRoutes)
 app.use(`${api}/payments`, paymentsRoutes)
+app.use(`${api}/search`, searchRoutes)
 app.use(`${api}/emails`, emailRoutes)
 app.use(`${api}/meta`, metaLeadsRoutes)
 

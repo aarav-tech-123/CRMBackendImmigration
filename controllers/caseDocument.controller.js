@@ -48,8 +48,13 @@ const getCaseTaskOrNull = async (executor, caseId, caseTaskId) => {
   return result.recordset[0] || null;
 };
 
-// The matching open requirement (if any) that this document type would fulfill.
-const getMatchingRequirement = async (executor, caseId, documentTypeId, caseStepId) => {
+// The requirement (if any) that a document of this type belongs to.
+// A document uploaded for a step matches that step's requirement first, then a requirement that isn't tied to
+// a step. A document uploaded with no step matches any requirement of its type. `statuses` says which
+// requirements count: open ones (Pending/Rejected) when uploading, and the ones waiting on review as well
+// (Submitted) when a document is approved or rejected.
+const getMatchingRequirement = async (executor, caseId, documentTypeId, caseStepId, statuses = ["Pending", "Rejected"]) => {
+  const list = statuses.map((x) => `'${x}'`).join(", "); // fixed internal values, never user input
   const result = await executor
     .request()
     .input("case_id", sql.Int, caseId)
@@ -60,8 +65,11 @@ const getMatchingRequirement = async (executor, caseId, documentTypeId, caseStep
       FROM CaseDocumentRequirements
       WHERE case_id = @case_id
         AND document_type_id = @document_type_id
-        AND (case_step_id = @case_step_id OR (case_step_id IS NULL AND @case_step_id IS NULL))
-        AND requirement_status IN ('Pending', 'Rejected')
+        AND requirement_status IN (${list})
+        AND (@case_step_id IS NULL OR case_step_id = @case_step_id OR case_step_id IS NULL)
+      ORDER BY
+        CASE WHEN case_step_id = @case_step_id THEN 0 WHEN case_step_id IS NULL THEN 1 ELSE 2 END,
+        requirement_id
     `);
   return result.recordset[0] || null;
 };
@@ -443,23 +451,23 @@ export const verifyCaseDocument = async (req, res) => {
       `);
     const updatedDocument = updateResult.recordset[0];
 
-    if (["verified", "rejected"].includes(newStatus.status_name.toLowerCase())) {
+    // "Approved" is what prod calls a verified document; accept both names.
+    const statusName = newStatus.status_name.toLowerCase();
+    const requirementResult = ["verified", "approved"].includes(statusName) ? "Verified" : statusName === "rejected" ? "Rejected" : null;
+    if (requirementResult) {
+      // Submitted is included: an uploaded document moved its requirement to Submitted, and this is the review of it.
       const matchingRequirement = await getMatchingRequirement(
         transaction,
         caseId,
         existingDocument.document_type_id,
-        existingDocument.case_step_id
+        existingDocument.case_step_id,
+        ["Submitted", "Pending", "Rejected"],
       );
-      // getMatchingRequirement only returns Pending/Rejected rows, which is
-      // still correct here: a prior Submitted requirement was already moved
-      // out of that set, so re-verifying a resubmission still finds it via
-      // its Rejected state; a first-time Verified pass may find nothing if
-      // the requirement was never linked, and that's fine — it's optional.
       if (matchingRequirement) {
         await transaction
           .request()
           .input("requirement_id", sql.Int, matchingRequirement.requirement_id)
-          .input("requirement_status", sql.VarChar(20), newStatus.status_name.toLowerCase() === "verified" ? "Verified" : "Rejected")
+          .input("requirement_status", sql.VarChar(20), requirementResult)
           .query("UPDATE CaseDocumentRequirements SET requirement_status = @requirement_status, updated_at = GETDATE() WHERE requirement_id = @requirement_id");
       }
     }
