@@ -315,6 +315,19 @@ export const advanceCaseStage = async (req, res) => {
       return res.status(400).json({ success: false, message: "Case is already in this stage." });
     }
 
+    // A case can be in a given stage only once (UQ_CaseStages_CaseStage): say so, instead of failing with a 500.
+    const alreadyVisited = await pool
+      .request()
+      .input("case_id", sql.Int, caseId)
+      .input("stage_id", sql.Int, targetStage.stage_id)
+      .query("SELECT 1 AS found FROM CaseStages WHERE case_id = @case_id AND stage_id = @stage_id");
+    if (alreadyVisited.recordset.length > 0) {
+      return res.status(400).json({
+        success: false,
+        message: `This case has already been through the "${targetStage.stage_name}" stage.`,
+      });
+    }
+
     let assignedTo = parsePositiveInt(assigned_to);
     if (assigned_to !== undefined && assigned_to !== null && assigned_to !== "" && !assignedTo) {
       return res.status(400).json({ success: false, message: "Invalid assigned_to." });
