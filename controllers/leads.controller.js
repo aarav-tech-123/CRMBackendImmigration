@@ -1807,10 +1807,10 @@ export const updateLead = async (req, res, next) => {
             }
         }
 
-        // Once a lead is connected it stays connected.
-        if (currentLead.is_connected && data.is_connected !== undefined && !isTrue(data.is_connected)) {
+        // Marking a lead connected is open to everyone who can edit it; undoing it is for a SuperAdmin.
+        if (currentLead.is_connected && data.is_connected !== undefined && !isTrue(data.is_connected) && req.user?.role !== 'SuperAdmin') {
             await transaction.rollback();
-            return res.status(400).json({ success: false, message: CONNECTED_LOCKED });
+            return res.status(403).json({ success: false, message: CONNECTED_SUPERADMIN_ONLY });
         }
 
         const request = new sql.Request(transaction);
@@ -2383,7 +2383,7 @@ export const updateLeadStatus = async (req, res, next) => {
 };
 
 
-const CONNECTED_LOCKED = 'A connected lead cannot be changed back to not connected';
+const CONNECTED_SUPERADMIN_ONLY = 'Only a SuperAdmin can change a connected lead back to not connected';
 const isTrue = (v) => v === true || v === 1 || ['true', '1'].includes(String(v).toLowerCase());
 
 export const updateLeadIsConnected = async (req, res, next) => {
@@ -2425,13 +2425,13 @@ export const updateLeadIsConnected = async (req, res, next) => {
 
         await transaction.begin();
 
-        // Once a lead is connected it stays connected.
         const current = await new sql.Request(transaction).input('lead_id', sql.Int, leadId).query(
             'SELECT is_connected FROM Leads WITH (UPDLOCK, ROWLOCK) WHERE lead_id = @lead_id'
         );
-        if (current.recordset[0]?.is_connected && !isConnected) {
+        const wasConnected = !!current.recordset[0]?.is_connected;
+        if (wasConnected && !isConnected && req.user?.role !== 'SuperAdmin') {
             await transaction.rollback();
-            return res.status(400).json({ success: false, message: CONNECTED_LOCKED });
+            return res.status(403).json({ success: false, message: CONNECTED_SUPERADMIN_ONLY });
         }
 
         const updateResult = await updateRequest.query(`    
@@ -2449,6 +2449,23 @@ export const updateLeadIsConnected = async (req, res, next) => {
             return res.status(404).json({
                 success: false,
                 message: 'Lead not found'
+            });
+        }
+
+        if (wasConnected !== isConnected) {
+            const { ipAddress, userAgent } = getRequestInfo(req);
+            await createActivityLog({
+                transaction,
+                leadId,
+                userId: req.user?.id ?? null,
+                activityType: 'LEAD_CONNECTION_CHANGED',
+                entityType: 'LEAD',
+                entityId: leadId,
+                oldValue: wasConnected ? 'Connected' : 'Not connected',
+                newValue: isConnected ? 'Connected' : 'Not connected',
+                description: `Lead marked as ${isConnected ? 'connected' : 'not connected'}.`,
+                ipAddress,
+                userAgent,
             });
         }
 
