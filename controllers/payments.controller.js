@@ -129,6 +129,57 @@ const validatePaymentBody = async (pool, body, existing) => {
   return { errors, values: out };
 };
 
+
+// A payment is recorded against a workflow step ("step_id"), or "other" for a payment that isn't tied to one.
+// Each step gets its payment type created on first use, so nobody has to set payment types up beforehand.
+const OTHER_STEP = "other";
+const resolvePaymentType = async (pool, body, caseRow) => {
+  const rawStep = body.step_id;
+  if (rawStep === undefined || rawStep === null || rawStep === "") {
+    const paymentTypeId = parsePositiveInt(body.payment_type_id);
+    return paymentTypeId
+      ? { paymentTypeId }
+      : { error: "Choose the step this payment is for (or Other).", status: 400 };
+  }
+
+  if (String(rawStep).toLowerCase() === OTHER_STEP) {
+    const found = await pool.request().query(
+      "SELECT TOP 1 payment_type_id FROM PaymentTypes WHERE step_id IS NULL ORDER BY payment_type_id",
+    );
+    if (found.recordset.length > 0) return { paymentTypeId: found.recordset[0].payment_type_id };
+    const created = await pool.request().query(
+      "INSERT INTO PaymentTypes (payment_type_name, step_id) OUTPUT INSERTED.payment_type_id VALUES (N'Other', NULL)",
+    );
+    return { paymentTypeId: created.recordset[0].payment_type_id };
+  }
+
+  const stepId = parsePositiveInt(rawStep);
+  if (!stepId) return { error: "Invalid step_id.", status: 400 };
+  const step = await pool
+    .request()
+    .input("step_id", sql.Int, stepId)
+    .query(`
+      SELECT wst.workflow_step_id, wst.step_name, ws.program_id
+      FROM WorkflowSteps wst INNER JOIN WorkflowStages ws ON ws.stage_id = wst.stage_id
+      WHERE wst.workflow_step_id = @step_id
+    `);
+  if (step.recordset.length === 0) return { error: "Step not found.", status: 404 };
+  if (step.recordset[0].program_id !== caseRow.program_id) {
+    return { error: "This step belongs to a different immigration program than the case.", status: 400 };
+  }
+  const found = await pool
+    .request()
+    .input("step_id", sql.Int, stepId)
+    .query("SELECT TOP 1 payment_type_id FROM PaymentTypes WHERE step_id = @step_id ORDER BY payment_type_id");
+  if (found.recordset.length > 0) return { paymentTypeId: found.recordset[0].payment_type_id };
+  const created = await pool
+    .request()
+    .input("name", sql.NVarChar(100), step.recordset[0].step_name)
+    .input("step_id", sql.Int, stepId)
+    .query("INSERT INTO PaymentTypes (payment_type_name, step_id) OUTPUT INSERTED.payment_type_id VALUES (@name, @step_id)");
+  return { paymentTypeId: created.recordset[0].payment_type_id };
+};
+
 // ---------------------------------------------------------------------------
 // GET /case/:caseId/flow — step-by-step payment flow for a case
 //
@@ -155,7 +206,7 @@ export const getCasePaymentFlow = async (req, res) => {
       return res.status(404).json({ success: false, message: "Immigration case not found." });
     }
 
-    const [flowResult, paymentsResult] = await Promise.all([
+    const [flowResult, paymentsResult, stepsResult] = await Promise.all([
       pool
         .request()
         .input("case_id", sql.Int, caseId)
@@ -193,6 +244,16 @@ export const getCasePaymentFlow = async (req, res) => {
         .request()
         .input("case_id", sql.Int, caseId)
         .query(`${PAYMENT_SELECT} WHERE p.case_id = @case_id ORDER BY p.payment_date ASC, p.payment_id ASC`),
+      pool
+        .request()
+        .input("program_id", sql.Int, caseRow.program_id)
+        .query(`
+          SELECT wst.workflow_step_id AS step_id, wst.step_name, ws.stage_id, ws.stage_name, ws.stage_no
+          FROM WorkflowSteps wst
+          INNER JOIN WorkflowStages ws ON ws.stage_id = wst.stage_id
+          WHERE ws.program_id = @program_id AND wst.is_active = 1
+          ORDER BY ws.stage_no, ws.stage_id, wst.sort_order
+        `),
     ]);
 
     const payments = paymentsResult.recordset;
@@ -236,6 +297,7 @@ export const getCasePaymentFlow = async (req, res) => {
         total_pending: sumByCurrency(payments.filter((p) => p.payment_status === "Pending")),
       },
       flow,
+      available_steps: stepsResult.recordset,
       other_payments: otherPayments,
     });
   } catch (err) {
@@ -322,7 +384,7 @@ export const getPaymentById = async (req, res) => {
 // ---------------------------------------------------------------------------
 // POST /case/:caseId — record a payment against a case step
 //
-// Body: { payment_type_id, amount, currency_code?, payment_method?,
+// Body: { step_id (workflow step id, or "other"; payment_type_id is still accepted), amount, currency_code?, payment_method?,
 //         payment_status?, transaction_reference?, receipt_number?,
 //         payment_date?, received_by?, remarks? }
 // The payment type must be tied to a step in the case's program, or be a
@@ -337,11 +399,6 @@ export const createCasePayment = async (req, res) => {
   const body = req.body || {};
   const createdBy = req.user?.id;
 
-  const paymentTypeId = parsePositiveInt(body.payment_type_id);
-  if (!paymentTypeId) {
-    return res.status(400).json({ success: false, message: "A valid payment_type_id is required." });
-  }
-
   let transaction = null;
   let transactionStarted = false;
 
@@ -355,6 +412,12 @@ export const createCasePayment = async (req, res) => {
     if (caseRow.closed_at) {
       return res.status(400).json({ success: false, message: "Cannot record a payment on a closed case." });
     }
+
+    const resolved = await resolvePaymentType(pool, body, caseRow);
+    if (resolved.error) {
+      return res.status(resolved.status).json({ success: false, message: resolved.error });
+    }
+    const paymentTypeId = resolved.paymentTypeId;
 
     const typeResult = await pool
       .request()

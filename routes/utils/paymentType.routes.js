@@ -15,11 +15,13 @@ const router = express.Router()
 
 router.get("/", verifyToken, authorize(["Manager", "Agent", "SuperAdmin"]), getAllPaymentTypes)
 
-router.get("/:paymentTypeId", verifyToken, authorize(["Manager", "Agent", "SuperAdmin"]), getPaymentTypeById)
 
 router.post("/", verifyToken, authorize(["Manager", "SuperAdmin"]), createPaymentType)
 
-router.get("/:step_id", verifyToken, authorize(["Manager", "Agent", "SuperAdmin"]), getPaymentTypeByStepId)
+// Registered before "/:paymentTypeId": two "/:x" GET routes can never both match, so the by-step lookup was unreachable.
+router.get("/step/:step_id", verifyToken, authorize(["Manager", "Agent", "SuperAdmin"]), getPaymentTypeByStepId)
+
+router.get("/:paymentTypeId", verifyToken, authorize(["Manager", "Agent", "SuperAdmin"]), getPaymentTypeById)
 
 router.patch("/:paymentTypeId", verifyToken, authorize(["Manager", "SuperAdmin"]), updatePaymentType)
 
