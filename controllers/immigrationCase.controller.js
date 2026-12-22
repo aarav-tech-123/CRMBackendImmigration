@@ -19,7 +19,7 @@ export const getMyImmigrationCases = async (req, res, next) => {
 
         const limit = Math.min(
             Math.max(parseInt(req.query.limit, 10) || 10, 1),
-            100
+            1000
         );
 
         const offset = (page - 1) * limit;
@@ -36,7 +36,13 @@ export const getMyImmigrationCases = async (req, res, next) => {
 
         const request = pool.request();
 
+        // SuperAdmin sees every case, a Manager every case in their centre, an Agent only their own.
+        // (Before this, everyone saw only cases assigned to them, so a SuperAdmin's Case Management
+        // list left out cases that were in a stage but belonged to someone else.)
+        const role = req.user?.role;
         request.input("userId", sql.Int, userId);
+        request.input("allCases", sql.Bit, role === "SuperAdmin" ? 1 : 0);
+        request.input("centerCode", sql.VarChar(50), role === "Manager" ? (req.user?.center_code ?? "") : null);
         request.input("programId", sql.Int, programId);
         request.input("offset", sql.Int, offset);
         request.input("limit", sql.Int, limit);
@@ -112,7 +118,9 @@ export const getMyImmigrationCases = async (req, res, next) => {
             LEFT JOIN WorkflowStages AS ws
                 ON ws.stage_id = latestStage.stage_id
 
-            WHERE ic.assigned_to = @userId
+            WHERE (@allCases = 1
+                   OR ic.assigned_to = @userId
+                   OR (@centerCode IS NOT NULL AND ic.center_code = @centerCode))
               AND (@programId IS NULL OR ic.program_id = @programId)
 
             ORDER BY ic.created_at DESC
