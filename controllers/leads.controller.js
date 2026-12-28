@@ -221,15 +221,15 @@ export const createLead = async (req, res, next) => {
 
         // ============================================================
         // DEFAULT LEAD STATUS
-        // Leads.lead_status is NOT NULL. No status chosen -> "NA", or the
-        // first status by sort_order if there is no "NA" (same as import).
+        // Leads.lead_status is NOT NULL. No status chosen -> "Yet To Dial", else "NA",
+        // else the first status by sort_order (same as import).
         // ============================================================
 
         if (leadStatus === null) {
             const fallback = await new sql.Request(transaction).query(`
                 SELECT TOP 1 id
                 FROM dbo.LeadStatuses
-                ORDER BY CASE WHEN status_name = 'NA' THEN 0 ELSE 1 END, sort_order, id
+                ORDER BY CASE status_name WHEN 'Yet To Dial' THEN 0 WHEN 'NA' THEN 1 ELSE 2 END, sort_order, id
             `);
             leadStatus = fallback.recordset[0]?.id ?? null;
         }

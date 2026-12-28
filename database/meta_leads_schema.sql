@@ -99,7 +99,8 @@ BEGIN
     SET NOCOUNT ON; SET XACT_ABORT ON;
 
     DECLARE @started DATETIME2(0) = SYSDATETIME();
-    DECLARE @default_status INT = ISNULL(
+    DECLARE @default_status INT = COALESCE(
+        (SELECT TOP (1) id FROM dbo.LeadStatuses WHERE status_name = 'Yet To Dial'),
         (SELECT TOP (1) id FROM dbo.LeadStatuses WHERE status_name = 'NA'),
         (SELECT TOP (1) id FROM dbo.LeadStatuses ORDER BY sort_order));
     IF @default_status IS NULL THROW 50001, 'LeadStatuses is empty - add a default status first.', 1;

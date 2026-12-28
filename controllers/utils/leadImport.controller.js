@@ -340,23 +340,20 @@ export const importLeadsFromExcel = async (req, res, next) => {
         );
 
         /*
-         * Leads.lead_status is NOT NULL, so unmatched/missing status
-         * text can't just be left as NULL - fall back to whichever
-         * status has the lowest sort_order (e.g. "New").
+         * Leads.lead_status is NOT NULL, so a missing or unrecognised status
+         * can't be left as NULL. A new lead nobody has called yet is "Yet To
+         * Dial"; if that status doesn't exist, fall back to "NA", then to
+         * whichever status has the lowest sort_order.
          */
-        const defaultStatus = statusResult.recordset.reduce(
+        const yetToDialId = statusByName.get(normalizeHeader("Yet To Dial")) ?? null;
+        const naStatusId = statusByName.get(normalizeHeader("NA")) ?? null;
+        const lowestStatus = statusResult.recordset.reduce(
             (min, s) =>
                 !min || s.sort_order < min.sort_order ? s : min,
             null
         );
-        const defaultStatusId = defaultStatus?.id ?? null;
-
-        /*
-         * Rows with an empty Disposition cell go to the "NA" status.
-         * (If NA hasn't been added to LeadStatuses yet, fall back to the
-         * default status above - see database/lead_status_na.sql.)
-         */
-        const naStatusId = statusByName.get(normalizeHeader("NA")) ?? null;
+        const defaultStatusId = yetToDialId ?? naStatusId ?? lowestStatus?.id ?? null;
+        const defaultStatus = statusResult.recordset.find((s) => s.id === defaultStatusId) ?? lowestStatus;
 
         const usersResult = await pool
             .request()
@@ -690,19 +687,17 @@ export const importLeadsFromExcel = async (req, res, next) => {
                 ? statusByName.get(normalizeHeader(dispositionText)) || null
                 : null;
 
-            // Leads.lead_status is NOT NULL. Empty disposition -> "NA";
-            // an unrecognised disposition falls back to the default status.
-            const leadStatusId = dispositionText
-                ? (matchedStatusId ?? defaultStatusId)
-                : (naStatusId ?? defaultStatusId);
+            // Leads.lead_status is NOT NULL. An empty or unrecognised
+            // disposition gets the default status ("Yet To Dial").
+            const leadStatusId = matchedStatusId ?? defaultStatusId;
 
             if (dispositionText && !matchedStatusId) {
                 rowWarnings.push(
                     `Disposition "${dispositionText}" did not match any LeadStatuses.status_name — defaulted to "${defaultStatus?.status_name}"`
                 );
-            } else if (!dispositionText && !naStatusId) {
+            } else if (!dispositionText && !yetToDialId) {
                 rowWarnings.push(
-                    `Disposition missing and no "NA" status exists — defaulted to "${defaultStatus?.status_name}"`
+                    `Disposition missing and no "Yet To Dial" status exists — defaulted to "${defaultStatus?.status_name}"`
                 );
             }
 
